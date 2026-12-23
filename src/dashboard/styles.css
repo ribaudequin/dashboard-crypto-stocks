@@ -1,0 +1,68 @@
+/* Neon "Hollywood" terminal theme */
+
+Screen {
+    background: #0a0a0a;
+    color: #e0e0e0;
+}
+
+#title {
+    color: #00ff9d;
+    text-style: bold;
+    text-align: center;
+    margin: 1 0;
+}
+
+#subtitle {
+    color: #888888;
+    text-align: center;
+    margin: 0 0 1 0;
+}
+
+#crypto-panel, #stocks-panel {
+    border: solid #1a1a2e;
+    background: #0f0f0f;
+    margin: 0 1;
+    padding: 0 1;
+}
+
+#crypto-panel > Label, #stocks-panel > Label {
+    color: #00bfff;
+    text-style: bold;
+    margin: 0 0 1 0;
+}
+
+DataTable {
+    background: #0f0f0f;
+    color: #e0e0e0;
+    header-background: #1a1a2e;
+    header-color: #00ff9d;
+}
+
+DataTable > .datatable--header {
+    color: #00ff9d;
+    text-style: bold;
+}
+
+.price-up {
+    color: #00ff9d;
+    text-style: bold;
+}
+
+.price-down {
+    color: #ff0044;
+    text-style: bold;
+}
+
+.price-neutral {
+    color: #ffff00;
+}
+
+#status-bar {
+    color: #888888;
+    text-align: center;
+    margin: 1 0 0 0;
+}
+
+.small-muted {
+    color: #666666;
+}

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dashboard-crypto-stocks"
+version = "0.1.0"
+description = "Terminal dashboard for crypto and stock prices"
+requires-python = ">=3.10"
+dependencies = [
+    "textual==3.3.0",
+    "httpx==0.28.1",
+    "yfinance==0.2.53",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+]
+
+[project.scripts]
+dashboard-crypto-stocks = "dashboard.__main__:run"
+
+[tool.setuptools.packages.find]
+where = ["src"]
