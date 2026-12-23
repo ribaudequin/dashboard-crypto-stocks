@@ -124,38 +124,37 @@ def ticker_for(key: str) -> str:
     return ASSET_TICKERS.get(normalized, key.upper())
 
 
+def _resample(values: list[float], width: int) -> list[float]:
+    """Resample a series to exactly `width` points, keeping first and last."""
+    n = len(values)
+    if width <= 0:
+        return []
+    if n == width:
+        return list(values)
+    if n == 1:
+        return [values[0]] * width
+    step = (n - 1) / (width - 1)
+    return [values[round(i * step)] for i in range(width)]
+
+
 def render_sparkline(prices: list[float], width: int = 20) -> str:
     """Render a unicode sparkline from a list of prices.
 
-    Returns a string of sparkline characters scaled to the given width.
-    Uses only the available price samples — no artificial padding — so the
-    sparkline honestly reflects the data we have.
+    Resamples the whole series to the given width, so the first and last
+    points of the history window always appear in the output.
     Empty or single-value history returns a flat line.
     """
     if not prices or len(prices) < 2:
         return "▁" * width
 
-    # Take the last `width` samples
-    sample = prices[-width:]
-
-    # Pad left with the minimum sparkline char if fewer samples than width
-    if len(sample) < width:
-        sample = ["__PAD__"] * (width - len(sample)) + sample  # placeholder
-
-    real_values = [p for p in sample if p != "__PAD__"]
-    if not real_values:
-        return "▁" * width
-
-    mn = min(real_values)
-    mx = max(real_values)
+    sample = _resample(prices, width)
+    mn = min(sample)
+    mx = max(sample)
     if mx == mn:
         return "▄" * width  # flat line
 
     chars = []
     for p in sample:
-        if p == "__PAD__":
-            chars.append("▁")  # unknown earlier values → lowest level
-            continue
         idx = int((p - mn) / (mx - mn) * (len(_SPARKLINE_CHARS) - 1))
         idx = max(0, min(len(_SPARKLINE_CHARS) - 1, idx))
         chars.append(_SPARKLINE_CHARS[idx])

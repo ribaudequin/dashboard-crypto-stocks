@@ -113,13 +113,14 @@ class DashboardScreen(Screen):
             await self._rebuild_layout()
 
     async def _auto_refresh_loop(self) -> None:
-        """Background task that refreshes data and redraws cards every 60s."""
+        """Fetch on startup (loads history) and refresh cards every 60s."""
         while True:
-            await asyncio.sleep(float(REFRESH_INTERVAL_SECONDS))
             logger.info("Auto-refresh cycle starting")
             await self._service.refresh_all()
             self._populate_cards()
             self._update_status()
+            self._update_clock()
+            await asyncio.sleep(float(REFRESH_INTERVAL_SECONDS))
 
     def _tick(self) -> None:
         self._update_clock()

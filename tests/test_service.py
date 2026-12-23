@@ -95,10 +95,10 @@ async def test_refresh_all_skips_overlapping_cycle():
 async def test_refresh_all_records_cycle_end(monkeypatch):
     """A finished cycle records its end time after the start time."""
     async def fake_crypto(_client):
-        return {}
+        return {}, {}
 
     async def fake_stocks(delay_seconds=0.0):
-        return {}
+        return {}, {}
 
     monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
     monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
@@ -109,6 +109,48 @@ async def test_refresh_all_records_cycle_end(monkeypatch):
     assert svc.last_cycle_end() is not None
     assert svc.last_cycle_end() >= svc.last_cycle_start()
     assert svc.is_cycle_in_progress() is False
+
+
+@pytest.mark.asyncio
+async def test_refresh_all_seeds_sparkline_history(monkeypatch):
+    """Historical series from the APIs are downsampled and stored per asset."""
+    crypto_quote = _make_quote("BTC", 50000.0, 100.0)
+    stock_quote = _make_quote("NVDA", 200.0, 4.0)
+    crypto_history = [100.0 + i for i in range(168)]
+    stock_history = [190.0 + i * 0.1 for i in range(130)]
+
+    async def fake_crypto(_client):
+        return {"bitcoin": crypto_quote}, {"bitcoin": crypto_history}
+
+    async def fake_stocks(delay_seconds=0.0):
+        return {"NVDA": stock_quote}, {"NVDA": stock_history}
+
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+
+    svc = DashboardService()
+    await svc.refresh_all()
+
+    btc_history = svc.get_price_history("bitcoin")
+    assert len(btc_history) == service_module.SEED_HISTORY_POINTS + 1
+    assert btc_history[0] == crypto_history[0]
+    assert btc_history[-1] == 50000.0  # live price appended
+    assert btc_history[-2] == crypto_history[-1]
+
+    nvda_history = svc.get_price_history("NVDA")
+    assert len(nvda_history) == service_module.SEED_HISTORY_POINTS + 1
+    assert nvda_history[0] == stock_history[0]
+    assert nvda_history[-1] == 200.0
+
+
+def test_downsample_keeps_endpoints():
+    """Downsampling reduces the series and keeps first and last values."""
+    values = [float(i) for i in range(168)]
+    sampled = service_module._downsample(values, 20)
+    assert len(sampled) == 20
+    assert sampled[0] == 0.0
+    assert sampled[-1] == 167.0
+    assert service_module._downsample([1.0, 2.0], 20) == [1.0, 2.0]
 
 
 @pytest.mark.asyncio

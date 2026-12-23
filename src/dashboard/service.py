@@ -22,6 +22,7 @@ from dashboard.config import (
 from dashboard.models import Quote
 
 MAX_PRICE_HISTORY = 60  # keep last 60 price samples per asset
+SEED_HISTORY_POINTS = 20  # historical points kept for the sparkline
 REFRESH_CYCLE_TIMEOUT_SECONDS = 120  # watchdog: abort cycle if it takes longer
 
 logger = logging.getLogger(__name__)
@@ -46,6 +47,16 @@ class ServiceState:
     _last_cycle_end: Optional[float] = None
     _cycle_in_progress: bool = False
     _auto_refresh_task: Optional[asyncio.Task] = None
+
+
+def _downsample(values: list[float], target: int) -> list[float]:
+    """Reduce a price series to `target` evenly spaced points (keeps endpoints)."""
+    if len(values) <= target:
+        return list(values)
+    if target <= 1:
+        return [values[-1]]
+    step = (len(values) - 1) / (target - 1)
+    return [values[round(i * step)] for i in range(target)]
 
 
 class DashboardService:
@@ -92,19 +103,21 @@ class DashboardService:
         try:
             # Watchdog: abort if cycle takes too long
             async with asyncio.timeout(REFRESH_CYCLE_TIMEOUT_SECONDS):
-                # Crypto — single batched call
+                # Crypto — single batched call with 7-day sparkline history
                 logger.info("Fetching crypto quotes")
-                crypto_quotes = await fetch_crypto_quotes(self._http_client)
+                crypto_quotes, crypto_history = await fetch_crypto_quotes(self._http_client)
                 for crypto_id, quote in crypto_quotes.items():
-                    self._update_asset(crypto_id, quote)
+                    self._update_asset(
+                        crypto_id, quote, history=crypto_history.get(crypto_id)
+                    )
 
                 # Stocks — sequential via run_in_executor inside fetch_stock_quotes
                 logger.info("Fetching stock quotes")
-                stock_quotes = await fetch_stock_quotes(
+                stock_quotes, stock_history = await fetch_stock_quotes(
                     delay_seconds=YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS
                 )
                 for symbol, quote in stock_quotes.items():
-                    self._update_asset(symbol, quote)
+                    self._update_asset(symbol, quote, history=stock_history.get(symbol))
         except asyncio.TimeoutError:
             logger.error("Refresh cycle timed out after %ds", REFRESH_CYCLE_TIMEOUT_SECONDS)
         except Exception as exc:  # noqa: BLE001
@@ -114,21 +127,36 @@ class DashboardService:
                 self._state._cycle_in_progress = False
                 self._state._last_cycle_end = time.monotonic()
 
-    def _update_asset(self, key: str, quote: Quote) -> None:
-        """Update or create asset state, keeping last known value on failure."""
+    def _update_asset(
+        self,
+        key: str,
+        quote: Quote,
+        history: Optional[list[float]] = None,
+    ) -> None:
+        """Update or create asset state, keeping last known value on failure.
+
+        When `history` is provided (7-day crypto / 5-day stock series), it is
+        downsampled and used as the sparkline base, with the live price appended.
+        """
         existing = self._state.assets.get(key)
         now = time.monotonic()
 
         if quote.is_live:
-            history = existing.price_history if existing else []
-            history.append(quote.price)
-            if len(history) > MAX_PRICE_HISTORY:
-                history = history[-MAX_PRICE_HISTORY:]
+            if history:
+                price_history = _downsample(history, SEED_HISTORY_POINTS)
+                if quote.price is not None:
+                    price_history.append(quote.price)
+            else:
+                price_history = existing.price_history if existing else []
+                if quote.price is not None:
+                    price_history.append(quote.price)
+            if len(price_history) > MAX_PRICE_HISTORY:
+                price_history = price_history[-MAX_PRICE_HISTORY:]
             self._state.assets[key] = AssetState(
                 quote=quote,
                 last_successful_update=now,
                 consecutive_failures=0,
-                price_history=history,
+                price_history=price_history,
             )
             logger.debug("Updated %s: price=%s", key, quote.price)
         else:

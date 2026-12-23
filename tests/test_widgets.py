@@ -41,6 +41,24 @@ def test_render_sparkline_width():
     assert len(result) == 10
 
 
+def test_render_sparkline_resamples_full_series_to_width():
+    """A 21-point seeded series keeps its first and last points at width 14/10."""
+    prices = [0.0] + [50.0] * 19 + [100.0]
+    for width in (14, 10):
+        result = render_sparkline(prices, width=width)
+        assert len(result) == width
+        assert result[0] == "▁"  # first point of the window is shown
+        assert result[-1] == "█"  # last point of the window is shown
+
+
+def test_render_sparkline_stretches_short_series_without_low_padding():
+    """A short saddle series is stretched, not padded with fake low bars."""
+    result = render_sparkline([10.0, 10.0, 10.0, 20.0], width=8)
+    assert len(result) == 8
+    assert result[0] == "▁"
+    assert result[-1] == "█"
+
+
 def test_sparkline_style_rising():
     """Rising trend returns price-up style."""
     assert sparkline_style([10.0, 20.0]) == "price-up"
