@@ -1,0 +1,80 @@
+"""Tests for dashboard widgets (sparkline, formatting)."""
+
+from dashboard.widgets import render_sparkline, sparkline_style, format_price, format_change
+
+
+def test_render_sparkline_flat():
+    """Flat prices produce a flat sparkline."""
+    result = render_sparkline([100.0, 100.0, 100.0, 100.0], width=8)
+    assert result == "▄" * 8
+
+
+def test_render_sparkline_rising():
+    """Rising prices produce an ascending sparkline."""
+    result = render_sparkline([10.0, 20.0, 30.0, 40.0], width=4)
+    assert len(result) == 4
+    assert result[0] == "▁"  # lowest
+    assert result[-1] == "█"  # highest
+
+
+def test_render_sparkline_empty():
+    """Empty history returns flat line."""
+    result = render_sparkline([], width=5)
+    assert result == "▁" * 5
+
+
+def test_render_sparkline_single():
+    """Single value returns flat line."""
+    result = render_sparkline([42.0], width=5)
+    assert result == "▁" * 5
+
+
+def test_render_sparkline_width():
+    """Output width matches the requested width."""
+    result = render_sparkline([1.0, 2.0, 3.0, 4.0, 5.0], width=10)
+    assert len(result) == 10
+
+
+def test_sparkline_style_rising():
+    """Rising trend returns price-up style."""
+    assert sparkline_style([10.0, 20.0]) == "price-up"
+
+
+def test_sparkline_style_falling():
+    """Falling trend returns price-down style."""
+    assert sparkline_style([20.0, 10.0]) == "price-down"
+
+
+def test_sparkline_style_flat():
+    """Flat trend returns price-neutral style."""
+    assert sparkline_style([10.0, 10.0]) == "price-neutral"
+
+
+def test_sparkline_style_insufficient():
+    """Too few samples returns price-neutral."""
+    assert sparkline_style([10.0]) == "price-neutral"
+
+
+def test_format_price_none():
+    """None price returns 'N/D'."""
+    assert format_price(None) == "N/D"
+
+
+def test_format_price_value():
+    """Numeric price is formatted with $ and commas."""
+    assert format_price(1234.5) == "$1,234.50"
+
+
+def test_format_change_none():
+    """None change returns em-dash."""
+    assert format_change(None, None) == "—"
+
+
+def test_format_change_positive():
+    """Positive change shows plus sign."""
+    assert format_change(10.0, 2.5) == "+10.00 (+2.50%)"
+
+
+def test_format_change_negative():
+    """Negative change shows minus sign."""
+    assert format_change(-5.0, -1.2) == "-5.00 (-1.20%)"

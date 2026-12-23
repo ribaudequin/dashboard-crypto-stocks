@@ -10,6 +10,8 @@ from dashboard.api.yfinance import fetch_stock_quotes
 from dashboard.config import REFRESH_INTERVAL_SECONDS
 from dashboard.models import Quote
 
+MAX_PRICE_HISTORY = 60  # keep last 60 price samples per asset
+
 
 @dataclass
 class AssetState:
@@ -18,6 +20,7 @@ class AssetState:
     quote: Quote
     last_successful_update: Optional[float] = None  # monotonic timestamp
     consecutive_failures: int = 0
+    price_history: list[float] = field(default_factory=list)
 
 
 @dataclass
@@ -27,6 +30,7 @@ class ServiceState:
     assets: dict[str, AssetState] = field(default_factory=dict)
     _last_cycle_start: Optional[float] = None
     _cycle_in_progress: bool = False
+    _auto_refresh_task: Optional[asyncio.Task] = None
 
 
 class DashboardService:
@@ -49,7 +53,8 @@ class DashboardService:
         await self._http_client.__aenter__()
 
     async def stop(self) -> None:
-        """Close the HTTP client."""
+        """Close the HTTP client and cancel auto-refresh."""
+        await self.stop_auto_refresh()
         if self._http_client is not None:
             await self._http_client.__aexit__(None, None, None)
 
@@ -86,10 +91,15 @@ class DashboardService:
         now = time.monotonic()
 
         if quote.is_live:
+            history = existing.price_history if existing else []
+            history.append(quote.price)
+            if len(history) > MAX_PRICE_HISTORY:
+                history = history[-MAX_PRICE_HISTORY:]
             self._state.assets[key] = AssetState(
                 quote=quote,
                 last_successful_update=now,
                 consecutive_failures=0,
+                price_history=history,
             )
         else:
             # Failure: keep last known price if we have one, but record error state
@@ -121,6 +131,16 @@ class DashboardService:
         """Return all current quotes."""
         return {key: asset.quote for key, asset in self._state.assets.items()}
 
+    def get_price_history(self, key: str, n: Optional[int] = None) -> list[float]:
+        """Return the price history for an asset, optionally limited to n samples."""
+        asset = self._state.assets.get(key)
+        if asset is None:
+            return []
+        history = asset.price_history
+        if n is not None:
+            history = history[-n:]
+        return history
+
     def is_cycle_in_progress(self) -> bool:
         """Whether a refresh cycle is currently running."""
         return self._state._cycle_in_progress
@@ -128,3 +148,24 @@ class DashboardService:
     def last_cycle_start(self) -> Optional[float]:
         """Monotonic timestamp of the last cycle start, if any."""
         return self._state._last_cycle_start
+
+    async def start_auto_refresh(self, interval_seconds: float = REFRESH_INTERVAL_SECONDS) -> None:
+        """Start a background auto-refresh loop at the given interval."""
+        await self.stop_auto_refresh()
+
+        async def _loop() -> None:
+            while True:
+                await asyncio.sleep(interval_seconds)
+                await self.refresh_all()
+
+        self._state._auto_refresh_task = asyncio.create_task(_loop())
+
+    async def stop_auto_refresh(self) -> None:
+        """Cancel the auto-refresh loop if running."""
+        if self._state._auto_refresh_task is not None:
+            self._state._auto_refresh_task.cancel()
+            try:
+                await self._state._auto_refresh_task
+            except asyncio.CancelledError:
+                pass
+            self._state._auto_refresh_task = None
