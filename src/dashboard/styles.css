@@ -5,17 +5,18 @@ Screen {
     color: #e0e0e0;
 }
 
-#title {
+#crypto-title {
     color: #00ff9d;
     text-style: bold;
-    text-align: center;
-    margin: 1 0;
+    text-align: left;
+    margin: 1 0 0 0;
 }
 
-#subtitle {
-    color: #888888;
-    text-align: center;
-    margin: 0 0 1 0;
+#stocks-title {
+    color: #00bfff;
+    text-style: bold;
+    text-align: left;
+    margin: 1 0 0 0;
 }
 
 #crypto-panel, #stocks-panel {
@@ -26,8 +27,6 @@ Screen {
 }
 
 #crypto-panel > Label, #stocks-panel > Label {
-    color: #00bfff;
-    text-style: bold;
     margin: 0 0 1 0;
 }
 
@@ -40,6 +39,16 @@ DataTable > .datatable--header {
     background: #1a1a2e;
     color: #00ff9d;
     text-style: bold;
+}
+
+/* Crypto rows — green neon accent */
+#crypto-table DataTable > .datatable--row {
+    color: #e0e0e0;
+}
+
+/* Stock rows — blue neon accent */
+#stocks-table DataTable > .datatable--row {
+    color: #e0e0e0;
 }
 
 .price-up {

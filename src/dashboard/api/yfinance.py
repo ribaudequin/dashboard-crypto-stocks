@@ -62,12 +62,19 @@ def _fetch_one_symbol(symbol: str) -> Quote:
         change_percent = meta.get("regularMarketChangePercent")
         name = meta.get("longName") or meta.get("shortName") or symbol
 
+        # Yahoo Finance returns change_percent as a decimal (e.g. 0.078 = 7.8%).
+        # Convert to percentage points for consistency with CoinGecko.
+        if change_percent is not None:
+            change_percent = float(change_percent) * 100.0
+        if change is not None:
+            change = float(change)
+
         return Quote(
             symbol=symbol,
             name=name,
             price=float(price) if price is not None else None,
-            change_24h=float(change) if change is not None else None,
-            change_percent_24h=float(change_percent) if change_percent is not None else None,
+            change_24h=change,
+            change_percent_24h=change_percent,
             updated_at=datetime.now(timezone.utc),
             source="yfinance",
             error=None if price is not None else "No price data returned",

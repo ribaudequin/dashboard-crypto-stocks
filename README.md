@@ -1,0 +1,95 @@
+# Crypto & Stocks Terminal Dashboard
+
+A visually striking terminal (TUI) dashboard showing live prices for 4 cryptocurrencies and 9 stocks, built with Python + Textual.
+
+## Features
+
+- **Cryptocurrencies:** Bitcoin, Ethereum, Solana, Zcash (via CoinGecko, free, no API key)
+- **Stocks:** AMD, ANT, NVDA, TSLA, META, SPCX, AAPL, IBM, GOOGL (via Yahoo Finance, free, no API key)
+- **Neon "Hollywood" UI:** dark theme, neon colours, tables, sparkline mini-charts
+- **Auto-refresh:** every 60 seconds, respecting free API rate limits (sequential, batched calls)
+- **Graceful degradation:** last known value kept when an API fails; per-asset error state
+- **Non-blocking:** network I/O runs outside the Textual event loop — UI never freezes
+
+## Requirements
+
+- Python 3.10+
+- pip
+
+## Installation
+
+```bash
+# Clone the repository
+git clone https://github.com/ribaudequin/dashboard-crypto-stocks.git
+cd dashboard-crypto-stocks
+
+# Create and activate a virtual environment
+python3 -m venv .venv
+source .venv/bin/activate
+
+# Install dependencies
+pip install -e .
+```
+
+## Usage
+
+```bash
+# Run the dashboard
+dashboard-crypto-stocks
+
+# Or via python -m
+python -m dashboard
+```
+
+### Controls
+
+| Key | Action |
+|-----|--------|
+| `r` | Manual refresh |
+| `q` or `Ctrl+C` | Quit |
+
+The dashboard auto-refreshes every 60 seconds. Press `r` to force an immediate refresh.
+
+## Project Structure
+
+```
+dashboard-crypto-stocks/
+├── pyproject.toml      # Project config, dependencies, entry point
+├── requirements.txt    # Pinned dependencies
+├── README.md           # This file
+├── src/
+│   └── dashboard/
+│       ├── __main__.py     # Entry point
+│       ├── main.py         # Textual App bootstrap
+│       ├── config.py       # Centralised configuration
+│       ├── models.py       # Data models for quotes
+│       ├── api/
+│       │   ├── client.py   # Base async HTTP client (retry, circuit breaker)
+│       │   ├── coingecko.py # CoinGecko client (batched single call)
+│       │   └── yfinance.py # Yahoo Finance chart API client
+│       ├── service.py      # Refresh orchestration, cache, error state
+│       ├── widgets.py      # Reusable widgets (price format, sparklines)
+│       ├── screens.py      # Main dashboard screen layout
+│       └── styles.css      # Neon theme CSS
+└── tests/
+    ├── __init__.py
+    ├── test_service.py     # Service layer tests
+    └── test_widgets.py     # Widget tests (sparkline, formatting)
+```
+
+## Rate Limits
+
+- **CoinGecko:** single batched call for all 4 cryptos per refresh cycle
+- **Yahoo Finance:** symbols fetched sequentially with 2s delay between each
+- **Refresh cycle:** 60 seconds; if a cycle takes longer than 60s, the next is skipped
+
+## Testing
+
+```bash
+source .venv/bin/activate
+pytest
+```
+
+## License
+
+MIT
