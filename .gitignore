@@ -1,0 +1,47 @@
+# Memory / planning files — never pushed to GitHub
+MEMORY.md
+TODO.md
+PLANO.md
+SUMMARY.md
+AGENTS.md
+PLAN-*.md
+MEMORY-ARCHIVE.md
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Scripts
+script/snapshots/
