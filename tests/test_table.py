@@ -1,0 +1,185 @@
+"""Tests for the professional table layout (default view)."""
+
+from datetime import datetime, timezone
+
+from dashboard.logos import asset_accent
+from dashboard.models import Quote
+from dashboard.screens import (
+    LAYOUT_COMPACT,
+    LAYOUT_CYCLE,
+    LAYOUT_ICONS,
+    LAYOUT_PROFESSIONAL,
+    DashboardScreen,
+)
+from dashboard.widgets import (
+    PRO_COLUMN_WIDTHS,
+    PRO_FULL_COLUMNS,
+    pro_column_widths,
+    pro_columns_for_width,
+    build_table_header,
+    build_table_row,
+)
+
+
+def _quote(**overrides) -> Quote:
+    data = dict(
+        symbol="BTC",
+        name="Bitcoin",
+        price=50000.0,
+        change_24h=1000.0,
+        change_percent_24h=2.0,
+        updated_at=datetime(2026, 12, 23, 14, 32, 5, tzinfo=timezone.utc),
+        source="coingecko",
+    )
+    data.update(overrides)
+    return Quote(**data)
+
+
+def _row_width(columns, widths) -> int:
+    return sum(widths) + 2 * (len(columns) - 1)
+
+
+def test_professional_is_default_and_c_layout_cycles_three_modes():
+    """Default mode is the professional table; 'c' order is pro -> compact -> icons."""
+    screen = DashboardScreen(service=object())
+    assert LAYOUT_PROFESSIONAL == "professional"
+    assert LAYOUT_CYCLE == (LAYOUT_PROFESSIONAL, LAYOUT_COMPACT, LAYOUT_ICONS)
+    assert screen._layout == LAYOUT_PROFESSIONAL
+
+
+def test_pro_columns_shrink_with_width():
+    """Full table drops metadata then sparkline at the 110/90 thresholds."""
+    assert pro_columns_for_width(120) == PRO_FULL_COLUMNS
+    assert pro_columns_for_width(110) == PRO_FULL_COLUMNS
+    assert "source" not in pro_columns_for_width(109)
+    mid = pro_columns_for_width(90)
+    assert "spark" in mid and "source" not in mid and "updated" not in mid
+    narrow = pro_columns_for_width(89)
+    assert narrow == ("asset", "price", "percent", "signal", "rsi", "status")
+
+
+def test_pro_column_widths_fill_the_available_width():
+    """Extra table width is shared by all columns, never shrinking below base."""
+    for screen_width in (140, 120, 110, 104, 90, 80):
+        columns = pro_columns_for_width(screen_width)
+        total = screen_width - 4  # board padding (1 each side) + row padding (1 each side)
+        widths = pro_column_widths(columns, total)
+        assert _row_width(columns, widths) == total
+        assert all(w >= PRO_COLUMN_WIDTHS[c] for c, w in zip(columns, widths))
+        assert min(widths) >= min(PRO_COLUMN_WIDTHS[c] for c in columns)
+
+
+def test_pro_column_widths_extra_share_remainder():
+    """Remainder columns are the first ones; tiny widths keep the base widths."""
+    columns = ("asset", "price", "percent")
+    base = sum(PRO_COLUMN_WIDTHS[c] for c in columns) + 4
+    widths = pro_column_widths(columns, base + 5)
+    assert widths == (
+        PRO_COLUMN_WIDTHS["asset"] + 2,
+        PRO_COLUMN_WIDTHS["price"] + 2,
+        PRO_COLUMN_WIDTHS["percent"] + 1,
+    )
+    assert pro_column_widths(columns, base - 10) == tuple(
+        PRO_COLUMN_WIDTHS[c] for c in columns
+    )
+
+
+def test_header_and_row_share_exact_full_width():
+    """Header and row fill the full content width for every breakpoint."""
+    quote = _quote()
+    history = [100.0 + i for i in range(25)]
+    for screen_width in (120, 110, 104, 90, 80):
+        columns = pro_columns_for_width(screen_width)
+        total = screen_width - 4
+        widths = pro_column_widths(columns, total)
+        header = build_table_header(columns, widths).plain
+        row = build_table_row("bitcoin", quote, history, columns, widths).plain
+        assert len(header) == total
+        assert len(row) == total
+        assert "\n" not in row
+
+
+def test_pro_row_shows_all_fields_without_icons_or_logos():
+    """Row shows coloured text layout fields and no ▲/▼/■ signal icons."""
+    quote = _quote()
+    history = [100.0 + i * 2.0 for i in range(25)]
+    columns = PRO_FULL_COLUMNS
+    widths = pro_column_widths(columns, 116)
+    row = build_table_row("bitcoin", quote, history, columns, widths)
+    plain = row.plain
+    assert "▌ " in plain
+    assert "BTC Bitcoin" in plain
+    assert "$50,000.00" in plain
+    assert "+2.00%" in plain
+    assert "COMPRA" in plain
+    assert "CoinGecko" in plain
+    assert "14:32:05" in plain
+    assert "live" in plain
+    assert "▲" not in plain and "▼" not in plain and "■" not in plain
+    assert "100.0" in plain
+
+
+def test_value_columns_are_right_aligned_in_header_and_row():
+    """Every non-asset cell ends at its column's right edge (no trailing spaces)."""
+    quote = _quote()
+    history = [100.0 + i for i in range(25)]
+    columns = pro_columns_for_width(120)
+    widths = pro_column_widths(columns, 116)
+    header = build_table_header(columns, widths).plain
+    row = build_table_row("bitcoin", quote, history, columns, widths).plain
+
+    def slices(line):
+        pos = 0
+        cells = []
+        for width in widths:
+            cells.append(line[pos:pos + width])
+            pos += width + 2
+        return cells
+
+    for column, h_cell, r_cell in zip(columns, slices(header), slices(row)):
+        if column == "asset":
+            assert h_cell.startswith("  ASSET")
+            assert r_cell.startswith("▌ BTC Bitcoin")
+        else:
+            assert h_cell == h_cell.rstrip(), (column, h_cell)
+            assert r_cell == r_cell.rstrip(), (column, r_cell)
+
+
+def test_pro_row_assets_keep_their_colour():
+    """Ticker and name use the asset accent colour; bar comes before them."""
+    quote = _quote()
+    columns = PRO_FULL_COLUMNS
+    widths = pro_column_widths(columns, 116)
+    row = build_table_row("bitcoin", quote, [1.0, 2.0, 3.0], columns, widths)
+    accent = asset_accent("bitcoin")
+    styled = {span.style for span in row.spans}
+    assert any(accent in (style or "") for style in styled)
+    assert row.plain.startswith("▌ BTC Bitcoin")
+
+
+def test_pro_row_missing_data_shows_dashes_and_status():
+    """Short history and missing values fall back to em-dashes."""
+    quote = _quote(
+        price=None,
+        change_percent_24h=None,
+        source="coingecko",
+        error="offline",
+        updated_at=None,
+    )
+    columns = PRO_FULL_COLUMNS
+    widths = pro_column_widths(columns, 116)
+    row = build_table_row("bitcoin", quote, [], columns, widths)
+    plain = row.plain
+    assert "N/D" in plain
+    assert "offline" in plain
+    assert "COMPRA" not in plain and "VENDA" not in plain and "MANTER" not in plain
+    assert PRO_COLUMN_WIDTHS["status"] >= len("offline")
+
+
+def test_pro_row_stock_source_maps_to_yahoo():
+    """yfinance source is shown as Yahoo."""
+    quote = _quote(symbol="NVDA", name="NVIDIA", source="yfinance")
+    columns = PRO_FULL_COLUMNS
+    widths = pro_column_widths(columns, 116)
+    row = build_table_row("nvda", quote, [1.0, 2.0, 3.0], columns, widths)
+    assert "Yahoo" in row.plain

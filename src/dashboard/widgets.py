@@ -11,6 +11,7 @@ from dashboard.analysis import (
     SIGNAL_BUY,
     SIGNAL_HOLD,
     SIGNAL_SELL,
+    rsi,
     technical_signal,
 )
 from dashboard.logos import LOGO_LINES, asset_accent, logo_lines
@@ -301,6 +302,199 @@ def build_card_text(
         card.append("  ")
         card.append_text(text_lines[i])
     return card
+
+
+# Professional table mode (default): one plain-text line per asset, no logos
+PRO_FULL_MIN_WIDTH = 110
+PRO_MID_MIN_WIDTH = 90
+PRO_FULL_COLUMNS = (
+    "asset",
+    "price",
+    "percent",
+    "signal",
+    "rsi",
+    "spark",
+    "source",
+    "updated",
+    "status",
+)
+PRO_MID_COLUMNS = ("asset", "price", "percent", "signal", "rsi", "spark", "status")
+PRO_NARROW_COLUMNS = ("asset", "price", "percent", "signal", "rsi", "status")
+PRO_COLUMN_WIDTHS = {
+    "asset": 18,
+    "price": 12,
+    "percent": 8,
+    "signal": 8,
+    "rsi": 5,
+    "spark": 14,
+    "source": 9,
+    "updated": 8,
+    "status": 7,
+}
+PRO_COLUMN_HEADERS = {
+    "asset": "ASSET",
+    "price": "PRICE",
+    "percent": "24H %",
+    "signal": "SIGNAL",
+    "rsi": "RSI",
+    "spark": "TREND",
+    "source": "SOURCE",
+    "updated": "UPDATED",
+    "status": "STATUS",
+}
+PRO_SOURCE_LABELS = {"coingecko": "CoinGecko", "yfinance": "Yahoo"}
+
+
+def pro_columns_for_width(width: int) -> tuple[str, ...]:
+    """Choose the professional table columns that fit the terminal width."""
+    if width >= PRO_FULL_MIN_WIDTH:
+        return PRO_FULL_COLUMNS
+    if width >= PRO_MID_MIN_WIDTH:
+        return PRO_MID_COLUMNS
+    return PRO_NARROW_COLUMNS
+
+
+def pro_column_widths(columns: tuple[str, ...], total_width: int) -> tuple[int, ...]:
+    """Base column widths plus an equal share of any spare table width."""
+    widths = [PRO_COLUMN_WIDTHS[column] for column in columns]
+    gaps = 2 * (len(columns) - 1)
+    extra = max(0, total_width - sum(widths) - gaps)
+    if extra:
+        share, remainder = divmod(extra, len(widths))
+        widths = [
+            width + share + (1 if i < remainder else 0)
+            for i, width in enumerate(widths)
+        ]
+    return tuple(widths)
+
+
+def _append_cell(
+    line: Text,
+    text: str,
+    width: int,
+    align: str = "left",
+    style: Optional[str] = None,
+) -> None:
+    """Append a fixed-width, optionally right-aligned/truncated cell."""
+    plain = text[:width]
+    padding = " " * (width - len(plain))
+    line.append((padding + plain) if align == "right" else (plain + padding), style=style)
+
+
+def _quote_status(quote) -> tuple[str, str]:
+    """Return (status word, colour) for the professional table."""
+    if quote is None:
+        return "—", COLOR_MUTED
+    if quote.is_offline:
+        return "offline", COLOR_OFFLINE
+    if quote.is_stale:
+        return "stale", COLOR_STALE
+    if quote.is_live:
+        return "live", COLOR_LIVE
+    return "—", COLOR_MUTED
+
+
+def build_table_header(columns: tuple[str, ...], widths: tuple[int, ...]) -> Text:
+    """Build the column header line; all value columns align right."""
+    header = Text()
+    style = f"bold {COLOR_MUTED}"
+    for i, (column, width) in enumerate(zip(columns, widths)):
+        if i:
+            header.append("  ")
+        if column == "asset":
+            _append_cell(header, "  " + PRO_COLUMN_HEADERS[column], width, "left", style)
+        else:
+            _append_cell(header, PRO_COLUMN_HEADERS[column], width, "right", style)
+    return header
+
+
+def build_table_row(
+    key: str,
+    quote,
+    history: list[float],
+    columns: tuple[str, ...],
+    widths: tuple[int, ...],
+) -> Text:
+    """Build one professional table row: no logos, no signal icons."""
+    normalized = key.strip().lower()
+    accent = asset_accent(normalized)
+    ticker = ticker_for(normalized)
+    name = ASSET_NAMES.get(normalized, ticker)
+    price = quote.price if quote is not None else None
+    percent = quote.change_percent_24h if quote is not None else None
+    signal = technical_signal(history)
+    rsi_value = rsi(history)
+
+    row = Text()
+    for i, (column, width) in enumerate(zip(columns, widths)):
+        if i:
+            row.append("  ")
+        if column == "asset":
+            row.append("▌ ", style=accent)
+            row.append(ticker, style=f"bold {accent}")
+            row.append(" ")
+            name_width = width - 2 - len(ticker) - 1
+            shown = name[:name_width]
+            row.append(shown, style=accent)
+            row.append(" " * (name_width - len(shown)))
+        elif column == "price":
+            _append_cell(row, format_price(price), width, "right", f"bold {COLOR_TEXT}")
+        elif column == "percent":
+            _append_cell(
+                row,
+                format_percent_only(percent),
+                width,
+                "right",
+                f"bold {change_color(percent)}",
+            )
+        elif column == "signal":
+            if signal is None:
+                _append_cell(row, "—", width, "right", COLOR_MUTED)
+            else:
+                _append_cell(
+                    row, signal.label, width, "right", f"bold {SIGNAL_COLORS[signal.label]}"
+                )
+        elif column == "rsi":
+            text = f"{rsi_value:.1f}" if rsi_value is not None else "—"
+            _append_cell(row, text, width, "right", COLOR_TEXT)
+        elif column == "spark":
+            spark = render_sparkline(history, width=width)
+            _append_cell(row, spark, width, "right", spark_color(history))
+        elif column == "source":
+            source = quote.source if quote is not None else ""
+            label = PRO_SOURCE_LABELS.get(source, source or "—")
+            _append_cell(row, label, width, "right", COLOR_MUTED)
+        elif column == "updated":
+            updated = quote.updated_at if quote is not None else None
+            _append_cell(row, format_updated_at(updated), width, "right", COLOR_MUTED)
+        elif column == "status":
+            text, color = _quote_status(quote)
+            _append_cell(row, text, width, "right", color)
+    return row
+
+
+class AssetRow(Static):
+    """One single-line row in the professional table layout."""
+
+    def __init__(
+        self,
+        key: str,
+        *,
+        is_crypto: bool,
+        columns: tuple[str, ...],
+        widths: tuple[int, ...],
+        **kwargs,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.key = key
+        self.is_crypto = is_crypto
+        self.columns = columns
+        self.widths = widths
+        self.add_class("pro-row")
+
+    def update_quote(self, quote, history: list[float]) -> None:
+        """Update the row with the latest quote and price history."""
+        self.update(build_table_row(self.key, quote, history, self.columns, self.widths))
 
 
 class AssetCard(Static):

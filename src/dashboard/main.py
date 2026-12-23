@@ -88,7 +88,7 @@ class DashboardApp(App):
             await screen.action_refresh()
 
     async def action_toggle_layout(self) -> None:
-        """Toggle compact/comfortable layout via keybinding 'c'."""
+        """Cycle table/compact/icon layouts via keybinding 'c'."""
         screen = self.screen
         if screen is not None and hasattr(screen, "action_toggle_layout"):
             await screen.action_toggle_layout()

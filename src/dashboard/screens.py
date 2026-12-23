@@ -14,7 +14,14 @@ from textual.widgets import Footer, Static
 
 from dashboard.config import COINGECKO_CRYPTO_IDS, REFRESH_INTERVAL_SECONDS, YAHOO_STOCK_SYMBOLS
 from dashboard.service import DashboardService
-from dashboard.widgets import AssetCard, countdown_seconds
+from dashboard.widgets import (
+    AssetCard,
+    AssetRow,
+    build_table_header,
+    countdown_seconds,
+    pro_column_widths,
+    pro_columns_for_width,
+)
 
 CRYPTO_IDS = COINGECKO_CRYPTO_IDS
 STOCK_SYMBOLS = YAHOO_STOCK_SYMBOLS
@@ -29,24 +36,43 @@ COLOR_WARN = "#ffd166"
 # Minimum terminal width needed for three compact cards per row
 COMPACT_THREE_COLUMN_MIN_WIDTH = 104
 
+# Layout modes, cycled with the 'c' key; the first one is the default
+LAYOUT_PROFESSIONAL = "professional"
+LAYOUT_COMPACT = "compact"
+LAYOUT_ICONS = "comfortable"
+LAYOUT_CYCLE = (LAYOUT_PROFESSIONAL, LAYOUT_COMPACT, LAYOUT_ICONS)
+LAYOUT_LABELS = {
+    LAYOUT_PROFESSIONAL: " table",
+    LAYOUT_COMPACT: " compact",
+    LAYOUT_ICONS: " cards",
+}
+LAYOUT_NOTIFICATIONS = {
+    LAYOUT_PROFESSIONAL: "Professional table layout",
+    LAYOUT_COMPACT: "Compact layout — all cards on one screen",
+    LAYOUT_ICONS: "Icon cards layout",
+}
+
 logger = logging.getLogger(__name__)
 
 
-def _section_title(label: str, accent: str, count: int) -> Text:
+def _section_title(label: str, accent: str, count: int, *, plain: bool = False) -> Text:
     title = Text()
-    title.append("▰▰ ", style=accent)
+    if not plain:
+        title.append("▰▰ ", style=accent)
     title.append(label, style=f"bold {accent}")
     title.append(f"   {count} assets", style=COLOR_MUTED)
     return title
 
 
 class DashboardScreen(Screen):
-    """Main dashboard screen with crypto and stocks card grids.
+    """Main dashboard screen for crypto and stocks.
 
-    Two layouts are available, toggled with the 'c' key:
-    - comfortable (default): two columns, tall rounded cards
-    - compact: three columns when the terminal is wide enough, short cards
-      without top/bottom borders, so all 13 cards fit on one screen
+    Three layouts are available, cycled with the 'c' key:
+    - professional (default): single-line table without logos or icons; coloured
+      asset bar and name, price, 24h change, signal, RSI, sparkline and metadata
+    - compact: three columns when wide enough, short cards with accent bar
+      (no full border), so all 13 assets fit on one screen
+    - icons: two-column tall rounded cards with 8-bit pixel logos
     """
 
     CSS_PATH = "styles.css"
@@ -54,17 +80,19 @@ class DashboardScreen(Screen):
     def __init__(self, service: DashboardService) -> None:
         super().__init__()
         self._service = service
-        self._cards: dict[str, AssetCard] = {}
+        self._cards: dict[str, object] = {}
         self._clock: Optional[Static] = None
         self._status: Optional[Static] = None
         self._refresh_task: Optional[asyncio.Task] = None
-        self._compact = False
+        self._layout = LAYOUT_PROFESSIONAL
+        self._pro_columns: tuple[str, ...] = ()
+        self._pro_widths: tuple[int, ...] = ()
         self._cols = 2
 
     def compose(self) -> ComposeResult:
         yield Horizontal(
             Static(
-                Text("◈ CRYPTO & STOCKS TERMINAL", style=f"bold {COLOR_ACCENT}"),
+                Text("CRYPTO & STOCKS TERMINAL", style=f"bold {COLOR_ACCENT}"),
                 id="app-title",
             ),
             Static(id="clock"),
@@ -72,13 +100,15 @@ class DashboardScreen(Screen):
         )
         with ScrollableContainer(id="board"):
             yield Static(
-                _section_title("CRYPTOCURRENCIES", COLOR_ACCENT, len(CRYPTO_IDS)),
+                _section_title("CRYPTOCURRENCIES", COLOR_ACCENT, len(CRYPTO_IDS), plain=True),
                 classes="section-title",
+                id="crypto-title",
             )
             yield Vertical(id="crypto-section")
             yield Static(
-                _section_title("STOCKS · NASDAQ", COLOR_STOCKS, len(STOCK_SYMBOLS)),
+                _section_title("STOCKS · NASDAQ", COLOR_STOCKS, len(STOCK_SYMBOLS), plain=True),
                 classes="section-title",
+                id="stocks-title",
             )
             yield Vertical(id="stocks-section")
         yield Static(id="status-bar")
@@ -88,6 +118,7 @@ class DashboardScreen(Screen):
         self._clock = self.query_one("#clock", Static)
         self._status = self.query_one("#status-bar", Static)
 
+        self._update_mode_texts()
         await self._rebuild_layout()
         self._update_clock()
         self._update_status()
@@ -104,11 +135,16 @@ class DashboardScreen(Screen):
                 pass
 
     async def on_resize(self, event) -> None:
-        """Rebuild compact rows when the column count changes with the width."""
-        if not self._compact or not self._cards:
+        """Rebuild rows when the active layout's column set changes."""
+        if not self._cards:
             return
         width = getattr(event, "size", self.size).width
-        if self._columns(width) != self._cols:
+        if self._layout == LAYOUT_PROFESSIONAL:
+            columns = pro_columns_for_width(width)
+            widths = pro_column_widths(columns, width - 4)
+            if columns != self._pro_columns or widths != self._pro_widths:
+                await self._rebuild_layout()
+        elif self._layout == LAYOUT_COMPACT and self._columns(width) != self._cols:
             await self._rebuild_layout()
 
     async def _auto_refresh_loop(self) -> None:
@@ -126,27 +162,33 @@ class DashboardScreen(Screen):
         self._update_status()
 
     def _columns(self, width: Optional[int] = None) -> int:
-        """Number of card columns for the current layout and terminal width."""
-        if not self._compact:
-            return 2
+        """Number of compact card columns for the terminal width."""
         available = width if width is not None else self.size.width
         return 3 if available >= COMPACT_THREE_COLUMN_MIN_WIDTH else 2
 
-    def _card_row(self, keys: list[str], *, is_crypto: bool) -> Horizontal:
+    def _card_row(self, keys: list[str], *, is_crypto: bool, compact: bool) -> Horizontal:
         cards: list = [
-            AssetCard(key, is_crypto=is_crypto, compact=self._compact)
+            AssetCard(key, is_crypto=is_crypto, compact=compact)
             for key in keys
         ]
         while len(cards) < self._cols:
             cards.append(
-                Static(classes="card-spacer compact" if self._compact else "card-spacer")
+                Static(classes="card-spacer compact" if compact else "card-spacer")
             )
-        classes = "card-row compact" if self._compact else "card-row"
+        classes = "card-row compact" if compact else "card-row"
         return Horizontal(*cards, classes=classes)
 
     async def _rebuild_layout(self) -> None:
-        """Rebuild the card rows for the active layout and column count."""
-        self._cols = self._columns()
+        """Rebuild the table rows or card rows for the active layout."""
+        compact = self._layout == LAYOUT_COMPACT
+        if compact:
+            self._cols = self._columns()
+        elif self._layout == LAYOUT_ICONS:
+            self._cols = 2
+        if self._layout == LAYOUT_PROFESSIONAL:
+            self._pro_columns = pro_columns_for_width(self.size.width)
+            self._pro_widths = pro_column_widths(self._pro_columns, self.size.width - 4)
+
         sections = (
             ("crypto-section", CRYPTO_IDS, True),
             ("stocks-section", STOCK_SYMBOLS, False),
@@ -154,12 +196,37 @@ class DashboardScreen(Screen):
         for section_id, keys, is_crypto in sections:
             section = self.query_one(f"#{section_id}", Vertical)
             await section.remove_children()
-            rows = [
-                self._card_row(keys[i:i + self._cols], is_crypto=is_crypto)
-                for i in range(0, len(keys), self._cols)
-            ]
-            await section.mount_all(rows)
-        self._cards = {card.key: card for card in self.query(AssetCard)}
+            if self._layout == LAYOUT_PROFESSIONAL:
+                children: list = [
+                    Static(
+                        build_table_header(self._pro_columns, self._pro_widths),
+                        classes="pro-header",
+                    )
+                ]
+                children.extend(
+                    AssetRow(
+                        key,
+                        is_crypto=is_crypto,
+                        columns=self._pro_columns,
+                        widths=self._pro_widths,
+                    )
+                    for key in keys
+                )
+            else:
+                children = [
+                    self._card_row(keys[i:i + self._cols], is_crypto=is_crypto, compact=compact)
+                    for i in range(0, len(keys), self._cols)
+                ]
+            await section.mount_all(children)
+
+        cards: dict[str, object] = {}
+        if self._layout == LAYOUT_PROFESSIONAL:
+            for row in self.query(AssetRow):
+                cards[row.key] = row
+        else:
+            for card in self.query(AssetCard):
+                cards[card.key] = card
+        self._cards = cards
         self._populate_cards()
 
     def _populate_cards(self) -> None:
@@ -167,6 +234,25 @@ class DashboardScreen(Screen):
         for key, card in self._cards.items():
             history = self._service.get_price_history(key, n=20)
             card.update_quote(quotes.get(key), history)
+
+    def _update_mode_texts(self) -> None:
+        """Titles reflect the active layout (no decorative icons in table mode)."""
+        plain = self._layout == LAYOUT_PROFESSIONAL
+        title = self.query_one("#app-title", Static)
+        title.update(
+            Text(
+                "CRYPTO & STOCKS TERMINAL" if plain else "◈ CRYPTO & STOCKS TERMINAL",
+                style=f"bold {COLOR_ACCENT}",
+            )
+        )
+        crypto_title = self.query_one("#crypto-title", Static)
+        crypto_title.update(
+            _section_title("CRYPTOCURRENCIES", COLOR_ACCENT, len(CRYPTO_IDS), plain=plain)
+        )
+        stocks_title = self.query_one("#stocks-title", Static)
+        stocks_title.update(
+            _section_title("STOCKS · NASDAQ", COLOR_STOCKS, len(STOCK_SYMBOLS), plain=plain)
+        )
 
     def _update_clock(self) -> None:
         if self._clock is None:
@@ -204,7 +290,7 @@ class DashboardScreen(Screen):
                 status.append(" refresh", style=COLOR_MUTED)
         status.append("   ·   ", style=COLOR_MUTED)
         status.append("c", style=f"bold {COLOR_ACCENT}")
-        status.append(" cards" if self._compact else " compact", style=COLOR_MUTED)
+        status.append(LAYOUT_LABELS[self._layout], style=COLOR_MUTED)
         self._status.update(status)
 
     async def action_refresh(self) -> None:
@@ -217,16 +303,13 @@ class DashboardScreen(Screen):
         self._update_clock()
 
     async def action_toggle_layout(self) -> None:
-        """Switch between the comfortable and compact card layouts."""
-        self._compact = not self._compact
+        """Cycle professional table -> compact cards -> icon cards."""
+        index = LAYOUT_CYCLE.index(self._layout)
+        self._layout = LAYOUT_CYCLE[(index + 1) % len(LAYOUT_CYCLE)]
+        self._update_mode_texts()
         await self._rebuild_layout()
         self._update_status()
-        self.notify(
-            "Compact layout — all cards on one screen"
-            if self._compact
-            else "Comfortable layout",
-            timeout=2,
-        )
+        self.notify(LAYOUT_NOTIFICATIONS[self._layout], timeout=2)
 
     def action_quit(self) -> None:
         """Quit the application."""

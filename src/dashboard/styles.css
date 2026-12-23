@@ -59,6 +59,21 @@ AssetCard.compact {
     background: #0b1220;
 }
 
+/* Professional table layout (default): one dense line per asset */
+.pro-header, .pro-row {
+    height: 1;
+    padding: 0 1;
+    background: #0b1220;
+}
+
+.pro-header {
+    color: #94a3b8;
+}
+
+.pro-row {
+    color: #e2e8f0;
+}
+
 .card-spacer {
     width: 1fr;
     height: 1;
