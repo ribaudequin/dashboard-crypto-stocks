@@ -18,6 +18,9 @@ logging.basicConfig(
 class DashboardApp(App):
     """Main dashboard application."""
 
+    TITLE = "Crypto & Stocks Terminal"
+    SUB_TITLE = "Live market dashboard"
+
     BINDINGS = [
         Binding("r", "refresh", "Refresh", show=True),
         Binding("q", "quit", "Quit", show=True),

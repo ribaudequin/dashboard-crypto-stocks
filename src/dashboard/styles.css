@@ -1,88 +1,73 @@
-/* Neon "Hollywood" terminal theme — high contrast, vibrant colours */
+/* Neon trading-floor theme — deep navy, brand-coloured asset cards */
 
 Screen {
-    background: #050505;
-    color: #e0e0e0;
+    background: #05070d;
+    color: #e2e8f0;
 }
 
-Header {
-    background: #0a0a0a;
-    color: #00ff9d;
-    text-style: bold;
-}
-
-#crypto-title {
-    color: #00ff9d;
-    text-style: bold;
-    text-align: left;
-    margin: 1 0 0 0;
-}
-
-#stocks-title {
-    color: #00bfff;
-    text-style: bold;
-    text-align: left;
-    margin: 1 0 0 0;
-}
-
-#main-container {
-    background: #0a0a0a;
-    margin: 0 1;
+#top-bar {
+    height: 1;
+    background: #0b1220;
     padding: 0 1;
 }
 
-DataTable {
-    background: #0a0a0a;
-    color: #e0e0e0;
+#app-title {
+    width: 1fr;
 }
 
-DataTable > .datatable--header {
-    background: #1a1a2e;
-    color: #00ff9d;
-    text-style: bold;
+#clock {
+    width: auto;
+    text-align: right;
 }
 
-/* Price columns */
-.price-up {
-    color: #00ff9d;
-    text-style: bold;
+#board {
+    background: #05070d;
+    padding: 1 1 0 1;
 }
 
-.price-down {
-    color: #ff0044;
-    text-style: bold;
+.section-title {
+    height: 1;
+    margin: 0 0 0 1;
 }
 
-.price-neutral {
-    color: #ffff00;
+.card-section {
+    height: auto;
 }
 
-/* Sparkline sparkle colours */
-.spark-up {
-    color: #00ff9d;
+.card-row {
+    height: 7;
 }
 
-.spark-down {
-    color: #ff0044;
+AssetCard {
+    width: 1fr;
+    height: 6;
+    padding: 0 1;
+    margin: 0 1 1 0;
+    background: #0b1220;
+    color: #e2e8f0;
 }
 
-.spark-neutral {
-    color: #ffff00;
+.card-spacer {
+    width: 1fr;
+    height: 1;
 }
 
 #status-bar {
-    color: #888888;
-    text-align: center;
-    margin: 1 0 0 0;
-    text-style: bold;
-}
-
-.small-muted {
-    color: #666666;
+    height: 1;
+    background: #0b1220;
+    padding: 0 1;
 }
 
 Footer {
-    background: #0a0a0a;
-    color: #00bfff;
+    background: #0b1220;
+}
+
+Footer > .footer--key {
+    background: #1e293b;
+    color: #22d3ee;
     text-style: bold;
+}
+
+Footer > .footer--description {
+    color: #94a3b8;
 }

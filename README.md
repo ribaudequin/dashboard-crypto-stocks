@@ -6,7 +6,7 @@ A visually striking terminal (TUI) dashboard showing live prices for 4 cryptocur
 
 - **Cryptocurrencies:** Bitcoin, Ethereum, Solana, Zcash (via CoinGecko, free, no API key)
 - **Stocks:** AMD, ANT, NVDA, TSLA, META, SPCX, AAPL, IBM, GOOGL (via Yahoo Finance, free, no API key)
-- **Neon "Hollywood" UI:** dark theme, neon colours, tables, sparkline mini-charts
+- **Neon trading-floor UI:** dark theme, brand-coloured asset cards, 8-bit pixel-art logos (half-block characters), sparkline mini-charts, live clock and refresh countdown
 - **Auto-refresh:** every 60 seconds, respecting free API rate limits (sequential, batched calls)
 - **Graceful degradation:** last known value kept when an API fails; per-asset error state
 - **Non-blocking:** network I/O runs outside the Textual event loop — UI never freezes
@@ -68,7 +68,8 @@ dashboard-crypto-stocks/
 │       │   ├── coingecko.py # CoinGecko client (batched single call)
 │       │   └── yfinance.py # Yahoo Finance chart API client
 │       ├── service.py      # Refresh orchestration, cache, error state
-│       ├── widgets.py      # Reusable widgets (price format, sparklines)
+│       ├── logos.py        # 8-bit pixel-art logos + brand accent colours
+│       ├── widgets.py      # Reusable widgets (asset cards, price format, sparklines)
 │       ├── screens.py      # Main dashboard screen layout
 │       └── styles.css      # Neon theme CSS
 └── tests/

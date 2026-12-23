@@ -1,31 +1,60 @@
-"""Reusable widgets for the dashboard UI."""
+"""Reusable widgets and formatting helpers for the dashboard UI."""
 
 from datetime import datetime
 from typing import Optional
 
-from dashboard.config import NEON_GREEN, NEON_PINK, NEON_BLUE, NEON_YELLOW
+from rich.text import Text
+from textual.widgets import Static
+
+from dashboard.logos import LOGO_LINES, asset_accent, logo_lines
 
 # Sparkline characters from lowest to highest
 _SPARKLINE_CHARS = "▁▂▃▄▅▆▇█"
 
-# Asset symbols / emojis for visual identity in the terminal
-ASSET_SYMBOLS = {
-    # Cryptocurrencies
-    "bitcoin": "₿",
-    "ethereum": "Ξ",
-    "solana": "◐",
-    "zcash": "Ⓩ",
-    # Stocks
-    "AMD": "🔴",
-    "ANT": "🟣",
-    "NVDA": "🟢",
-    "TSLA": "⚡",
-    "META": "📘",
-    "SPCX": "🚀",
-    "AAPL": "🍎",
-    "IBM": "🟦",
-    "GOOGL": "🔵",
+# Display tickers and names per asset key (lowercase keys)
+ASSET_TICKERS = {
+    "bitcoin": "BTC",
+    "ethereum": "ETH",
+    "solana": "SOL",
+    "zcash": "ZEC",
+    "amd": "AMD",
+    "ant": "ANT",
+    "nvda": "NVDA",
+    "tsla": "TSLA",
+    "meta": "META",
+    "spcx": "SPCX",
+    "aapl": "AAPL",
+    "ibm": "IBM",
+    "googl": "GOOGL",
 }
+
+ASSET_NAMES = {
+    "bitcoin": "Bitcoin",
+    "ethereum": "Ethereum",
+    "solana": "Solana",
+    "zcash": "Zcash",
+    "amd": "AMD",
+    "ant": "Ant",
+    "nvda": "NVIDIA",
+    "tsla": "Tesla",
+    "meta": "Meta",
+    "spcx": "SpaceX",
+    "aapl": "Apple",
+    "ibm": "IBM",
+    "googl": "Alphabet",
+}
+
+# Palette
+COLOR_UP = "#00ffa3"
+COLOR_DOWN = "#ff3b5c"
+COLOR_FLAT = "#ffd166"
+COLOR_MUTED = "#64748b"
+COLOR_TEXT = "#e2e8f0"
+COLOR_LIVE = "#00ffa3"
+COLOR_STALE = "#ffd166"
+COLOR_OFFLINE = "#ff3b5c"
+
+SPARKLINE_WIDTH = 14
 
 
 def format_price(price: Optional[float]) -> str:
@@ -59,15 +88,27 @@ def change_style(change: Optional[float]) -> str:
     return "price-neutral"
 
 
+def change_color(change: Optional[float]) -> str:
+    """Return a hex colour for a percentage change."""
+    if change is None:
+        return COLOR_MUTED
+    if change > 0:
+        return COLOR_UP
+    if change < 0:
+        return COLOR_DOWN
+    return COLOR_FLAT
+
+
 def format_updated_at(updated_at: Optional[datetime]) -> str:
     if updated_at is None:
         return "—"
     return updated_at.strftime("%H:%M:%S")
 
 
-def asset_symbol(key: str) -> str:
-    """Return a visual symbol/emoji for the given asset key."""
-    return ASSET_SYMBOLS.get(key.lower(), "●")
+def ticker_for(key: str) -> str:
+    """Return the short ticker label for an asset key."""
+    normalized = key.strip().lower()
+    return ASSET_TICKERS.get(normalized, key.upper())
 
 
 def render_sparkline(prices: list[float], width: int = 20) -> str:
@@ -117,3 +158,99 @@ def sparkline_style(prices: list[float]) -> str:
     if prices[-1] < prices[0]:
         return "price-down"
     return "price-neutral"
+
+
+def spark_color(prices: list[float]) -> str:
+    """Return a hex colour for a sparkline based on its trend."""
+    if len(prices) < 2:
+        return COLOR_MUTED
+    if prices[-1] > prices[0]:
+        return COLOR_UP
+    if prices[-1] < prices[0]:
+        return COLOR_DOWN
+    return COLOR_FLAT
+
+
+def _status_marker(quote: Optional["Quote"]) -> tuple[str, str, str]:
+    """Return (dot, colour, tag) describing a quote's freshness."""
+    if quote is None:
+        return "○", COLOR_MUTED, ""
+    if quote.error and quote.price is None:
+        return "○", COLOR_OFFLINE, " offline"
+    if quote.error:
+        return "◐", COLOR_STALE, " stale"
+    return "●", COLOR_LIVE, ""
+
+
+def build_card_lines(key: str, quote, history: list[float]) -> list[Text]:
+    """Build the four text lines that sit beside an asset's logo."""
+    normalized = key.strip().lower()
+    accent = asset_accent(normalized)
+    ticker = ticker_for(normalized)
+    name = ASSET_NAMES.get(normalized, ticker)
+    dot, dot_color, tag = _status_marker(quote)
+
+    line0 = Text()
+    line0.append(dot, style=dot_color)
+    line0.append(" ")
+    line0.append(ticker, style=f"bold {accent}")
+    line0.append(f" {name}", style=COLOR_MUTED)
+
+    price = quote.price if quote is not None else None
+    line1 = Text(format_price(price), style=f"bold {COLOR_TEXT}")
+
+    percent = quote.change_percent_24h if quote is not None else None
+    if percent is None:
+        arrow = "■"
+    elif percent > 0:
+        arrow = "▲"
+    elif percent < 0:
+        arrow = "▼"
+    else:
+        arrow = "■"
+    line2 = Text()
+    line2.append(f"{arrow} ", style=change_color(percent))
+    line2.append(format_percent_only(percent), style=f"bold {change_color(percent)}")
+    if tag:
+        line2.append(tag, style=dot_color)
+
+    spark = render_sparkline(history, width=SPARKLINE_WIDTH)
+    line3 = Text(spark, style=spark_color(history))
+
+    return [line0, line1, line2, line3]
+
+
+def build_card_text(key: str, quote, history: list[float]) -> Text:
+    """Compose the full card renderable: pixel logo + text lines side by side."""
+    text_lines = build_card_lines(key, quote, history)
+    logos = logo_lines(key)
+    card = Text()
+    for i in range(LOGO_LINES):
+        if i:
+            card.append("\n")
+        card.append_text(logos[i])
+        card.append("  ")
+        card.append_text(text_lines[i])
+    return card
+
+
+class AssetCard(Static):
+    """A bordered card showing one asset's pixel logo, price and sparkline."""
+
+    def __init__(self, key: str, *, is_crypto: bool, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.key = key
+        self.is_crypto = is_crypto
+        accent = asset_accent(key)
+        self.styles.border = ("round", accent)
+        self.styles.border_title_color = accent
+        self.styles.border_subtitle_color = COLOR_MUTED
+        self.styles.border_subtitle_align = "right"
+        self.border_title = f" {ticker_for(key)} "
+
+    def update_quote(self, quote, history: list[float]) -> None:
+        """Update the card with the latest quote and price history."""
+        self.update(build_card_text(self.key, quote, history))
+        self.border_subtitle = format_updated_at(
+            quote.updated_at if quote is not None else None
+        )
