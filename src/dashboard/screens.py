@@ -41,11 +41,6 @@ LAYOUT_PROFESSIONAL = "professional"
 LAYOUT_COMPACT = "compact"
 LAYOUT_ICONS = "comfortable"
 LAYOUT_CYCLE = (LAYOUT_PROFESSIONAL, LAYOUT_COMPACT, LAYOUT_ICONS)
-LAYOUT_LABELS = {
-    LAYOUT_PROFESSIONAL: " table",
-    LAYOUT_COMPACT: " compact",
-    LAYOUT_ICONS: " cards",
-}
 LAYOUT_NOTIFICATIONS = {
     LAYOUT_PROFESSIONAL: "Professional table layout",
     LAYOUT_COMPACT: "Compact layout — all cards on one screen",
@@ -152,7 +147,7 @@ class DashboardScreen(Screen):
         while True:
             logger.info("Auto-refresh cycle starting")
             await self._service.refresh_all()
-            self._populate_cards()
+            self._populate_assets()
             self._update_status()
             self._update_clock()
             await asyncio.sleep(float(REFRESH_INTERVAL_SECONDS))
@@ -227,12 +222,12 @@ class DashboardScreen(Screen):
             for card in self.query(AssetCard):
                 cards[card.key] = card
         self._cards = cards
-        self._populate_cards()
+        self._populate_assets()
 
-    def _populate_cards(self) -> None:
+    def _populate_assets(self) -> None:
         quotes = self._service.all_quotes()
         for key, card in self._cards.items():
-            history = self._service.get_price_history(key, n=20)
+            history = self._service.get_price_history(key)
             card.update_quote(quotes.get(key), history)
 
     def _update_mode_texts(self) -> None:
@@ -275,9 +270,7 @@ class DashboardScreen(Screen):
         else:
             last = self._service.last_cycle_end()
             if last is None:
-                status.append("idle — press ", style=COLOR_MUTED)
-                status.append("r", style=f"bold {COLOR_ACCENT}")
-                status.append(" to fetch data", style=COLOR_MUTED)
+                status.append("idle — waiting for market data", style=COLOR_MUTED)
             else:
                 elapsed = time.monotonic() - last
                 remaining = countdown_seconds(elapsed, REFRESH_INTERVAL_SECONDS)
@@ -285,12 +278,6 @@ class DashboardScreen(Screen):
                 status.append(f"{remaining}s", style=f"bold {COLOR_TEXT}")
                 status.append("   ·   last update ", style=COLOR_MUTED)
                 status.append(f"{elapsed:.0f}s ago", style=f"bold {COLOR_TEXT}")
-                status.append("   ·   ", style=COLOR_MUTED)
-                status.append("r", style=f"bold {COLOR_ACCENT}")
-                status.append(" refresh", style=COLOR_MUTED)
-        status.append("   ·   ", style=COLOR_MUTED)
-        status.append("c", style=f"bold {COLOR_ACCENT}")
-        status.append(LAYOUT_LABELS[self._layout], style=COLOR_MUTED)
         self._status.update(status)
 
     async def action_refresh(self) -> None:
@@ -298,7 +285,7 @@ class DashboardScreen(Screen):
         logger.info("Manual refresh triggered")
         self._update_status()
         await self._service.refresh_all()
-        self._populate_cards()
+        self._populate_assets()
         self._update_status()
         self._update_clock()
 

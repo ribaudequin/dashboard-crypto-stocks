@@ -1,5 +1,6 @@
 """Tests for the professional table layout (default view)."""
 
+import time
 from datetime import datetime, timezone
 
 from dashboard.analysis import ema_gap_percent
@@ -196,6 +197,68 @@ def test_header_includes_ema_gap_column():
     start = sum(widths[:idx]) + 2 * idx
     assert header[start:start + widths[idx]].strip() == "EMA GAP"
     assert row[start:start + widths[idx]].strip() == "—"
+
+
+def test_populate_assets_passes_full_history_for_indicators():
+    """Screen must not trim history below MIN_HISTORY (21) when populating rows."""
+    history = [100.0 + i for i in range(21)]
+    captured = {}
+
+    class FakeService:
+        def all_quotes(self):
+            return {"bitcoin": _quote()}
+
+        def get_price_history(self, key, n=None):
+            return history[-n:] if n is not None else list(history)
+
+    class Recorder:
+        def update_quote(self, quote, prices):
+            captured["history"] = list(prices)
+
+    screen = DashboardScreen(service=FakeService())
+    screen._cards = {"bitcoin": Recorder()}
+    screen._populate_assets()
+    assert len(captured["history"]) == 21
+    assert captured["history"][-1] == history[-1]
+
+
+def test_update_status_states_have_no_duplicate_key_hints():
+    """Status bar shows progress only; footer keeps the r/c/q key legend."""
+    class FakeStatus:
+        def __init__(self):
+            self.text = ""
+
+        def update(self, content):
+            self.text = content.plain
+
+    class FakeService:
+        def __init__(self):
+            self.in_progress = True
+            self.last = None
+
+        def is_cycle_in_progress(self):
+            return self.in_progress
+
+        def last_cycle_end(self):
+            return self.last
+
+    service = FakeService()
+    screen = DashboardScreen(service=service)
+    screen._status = FakeStatus()
+
+    screen._update_status()
+    assert screen._status.text == "⟳ refreshing market data…"
+
+    service.in_progress = False
+    screen._update_status()
+    assert screen._status.text == "idle — waiting for market data"
+
+    service.last = time.monotonic() - 5
+    screen._update_status()
+    assert "next refresh in" in screen._status.text
+    assert "last update" in screen._status.text
+    assert "r refresh" not in screen._status.text
+    assert "c table" not in screen._status.text
 
 
 def test_pro_row_stock_source_maps_to_yahoo():
