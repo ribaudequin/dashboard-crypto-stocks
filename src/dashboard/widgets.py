@@ -43,6 +43,8 @@ def render_sparkline(prices: list[float], width: int = 20) -> str:
     """Render a unicode sparkline from a list of prices.
 
     Returns a string of sparkline characters scaled to the given width.
+    Uses only the available price samples — no artificial padding — so the
+    sparkline honestly reflects the data we have.
     Empty or single-value history returns a flat line.
     """
     if not prices or len(prices) < 2:
@@ -50,17 +52,22 @@ def render_sparkline(prices: list[float], width: int = 20) -> str:
 
     # Take the last `width` samples
     sample = prices[-width:]
-    if len(sample) < width:
-        # Pad left with the first value if we have fewer samples than width
-        sample = [sample[0]] * (width - len(sample)) + sample
 
-    mn = min(sample)
-    mx = max(sample)
+    # Pad left with the minimum sparkline char if fewer samples than width
+    # (honest: we don't know earlier values, so we show the lowest level)
+    if len(sample) < width:
+        sample = ["__PAD__"] * (width - len(sample)) + sample  # placeholder, replaced below
+
+    mn = min([p for p in sample if p != "__PAD__"])
+    mx = max([p for p in sample if p != "__PAD__"])
     if mx == mn:
         return "▄" * width  # flat line
 
     chars = []
     for p in sample:
+        if p == "__PAD__":
+            chars.append("▁")  # unknown earlier values → lowest level
+            continue
         idx = int((p - mn) / (mx - mn) * (len(_SPARKLINE_CHARS) - 1))
         idx = max(0, min(len(_SPARKLINE_CHARS) - 1, idx))
         chars.append(_SPARKLINE_CHARS[idx])

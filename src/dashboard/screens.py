@@ -1,6 +1,7 @@
 """Main dashboard screen layout."""
 
 import asyncio
+import logging
 import time
 from typing import Optional
 
@@ -23,6 +24,8 @@ CRYPTO_IDS = ["bitcoin", "ethereum", "solana", "zcash"]
 STOCK_SYMBOLS = [
     "AMD", "ANT", "NVDA", "TSLA", "META", "SPCX", "AAPL", "IBM", "GOOGL",
 ]
+
+logger = logging.getLogger(__name__)
 
 
 class DashboardScreen(Screen):
@@ -62,8 +65,7 @@ class DashboardScreen(Screen):
         self._populate_tables()
         self._update_status()
 
-        # Start auto-refresh loop (60 seconds)
-        await self._service.start_auto_refresh(interval_seconds=60.0)
+        # Start auto-refresh loop (60 seconds) — single source of truth
         self._refresh_task = asyncio.create_task(self._auto_refresh_loop())
 
     async def on_unmount(self) -> None:
@@ -80,6 +82,7 @@ class DashboardScreen(Screen):
         """Background task that refreshes data and redraws tables every 60s."""
         while True:
             await asyncio.sleep(60.0)
+            logger.info("Auto-refresh cycle starting")
             await self._service.refresh_all()
             self._populate_tables()
             self._update_status()
@@ -141,8 +144,13 @@ class DashboardScreen(Screen):
                 elapsed = time.monotonic() - last
                 self._status.update(f"Last update {elapsed:.0f}s ago — press r to refresh")
 
-    def action_refresh(self) -> None:
+    async def action_refresh(self) -> None:
         """Trigger a manual refresh."""
-        self._service.refresh_all()
+        logger.info("Manual refresh triggered")
+        await self._service.refresh_all()
         self._populate_tables()
         self._update_status()
+
+    def action_quit(self) -> None:
+        """Quit the application."""
+        self.app.exit()

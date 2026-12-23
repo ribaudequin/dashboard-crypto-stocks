@@ -1,11 +1,14 @@
 """Base async HTTP client with timeout, retry, and circuit breaker."""
 
 import asyncio
+import logging
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 
 class CircuitBreakerOpenError(Exception):
@@ -70,11 +73,20 @@ class HttpClient:
         self._cb.is_open = False
         self._cb.last_failure_time = None
 
-    def _record_failure(self) -> None:
+    def _record_failure(self, is_auth_error: bool = False) -> None:
+        """Record a failure. Auth errors (401) don't count toward circuit breaker."""
+        if is_auth_error:
+            logger.warning("Auth error (401) — not counting toward circuit breaker")
+            return
         self._cb.failures += 1
         self._cb.last_failure_time = time.monotonic()
         if self._cb.failures >= self._cb_threshold:
             self._cb.is_open = True
+            logger.warning(
+                "Circuit breaker opened for %s after %d consecutive failures",
+                self._base_url,
+                self._cb.failures,
+            )
 
     async def get_json(
         self,
@@ -82,7 +94,12 @@ class HttpClient:
         params: Optional[dict] = None,
         headers: Optional[dict] = None,
     ) -> dict:
-        """GET a JSON endpoint with retry and circuit breaker."""
+        """GET a JSON endpoint with retry and circuit breaker.
+
+        - 401 responses are never retried (auth errors won't resolve on retry).
+        - 429 responses respect the Retry-After header if present.
+        - Circuit breaker only counts non-auth failures.
+        """
         self._check_circuit_breaker()
 
         last_error: Optional[Exception] = None
@@ -95,8 +112,47 @@ class HttpClient:
                 response.raise_for_status()
                 self._record_success()
                 return response.json()
-            except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
                 last_error = exc
+
+                # 401: never retry, don't count toward circuit breaker
+                if status == 401:
+                    logger.warning("HTTP 401 for %s%s — not retrying", self._base_url, path)
+                    self._record_failure(is_auth_error=True)
+                    raise exc
+
+                # 429: respect Retry-After header if present
+                if status == 429:
+                    retry_after = exc.response.headers.get("Retry-After")
+                    wait = float(retry_after) if retry_after else self._backoff_base * (2 ** attempt)
+                    logger.warning(
+                        "HTTP 429 for %s%s — waiting %.1fs (attempt %d/%d)",
+                        self._base_url, path, wait, attempt + 1, self._max_retries + 1,
+                    )
+                    self._record_failure()
+                    if attempt < self._max_retries:
+                        await asyncio.sleep(wait)
+                    continue
+
+                # Other HTTP errors: retry with backoff
+                logger.warning(
+                    "HTTP %d for %s%s (attempt %d/%d)",
+                    status, self._base_url, path, attempt + 1, self._max_retries + 1,
+                )
+                self._record_failure()
+                if attempt < self._max_retries:
+                    wait = self._backoff_base * (2 ** attempt)
+                    await asyncio.sleep(wait)
+                else:
+                    break
+
+            except httpx.RequestError as exc:
+                last_error = exc
+                logger.warning(
+                    "Request error for %s%s: %s (attempt %d/%d)",
+                    self._base_url, path, exc, attempt + 1, self._max_retries + 1,
+                )
                 self._record_failure()
                 if attempt < self._max_retries:
                     wait = self._backoff_base * (2 ** attempt)

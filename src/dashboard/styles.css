@@ -42,12 +42,12 @@ DataTable > .datatable--header {
 }
 
 /* Crypto rows — green neon accent */
-#crypto-table DataTable > .datatable--row {
+#crypto-table > .datatable--row {
     color: #e0e0e0;
 }
 
 /* Stock rows — blue neon accent */
-#stocks-table DataTable > .datatable--row {
+#stocks-table > .datatable--row {
     color: #e0e0e0;
 }
 

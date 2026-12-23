@@ -11,6 +11,7 @@ dependencies = [
     "textual==3.3.0",
     "httpx==0.28.1",
     "yfinance==0.2.53",
+    "requests==2.34.2",
 ]
 
 [project.optional-dependencies]

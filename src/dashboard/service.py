@@ -1,16 +1,30 @@
 """Service layer: orchestrate refresh, cache last known values, per-asset error state."""
 
 import asyncio
+import logging
 import time
 from dataclasses import dataclass, field
 from typing import Optional
 
 from dashboard.api.coingecko import fetch_crypto_quotes
 from dashboard.api.yfinance import fetch_stock_quotes
-from dashboard.config import REFRESH_INTERVAL_SECONDS
+from dashboard.config import (
+    COINGECKO_BASE_URL,
+    HTTP_TIMEOUT_SECONDS,
+    MAX_RETRIES,
+    BACKOFF_BASE_SECONDS,
+    CIRCUIT_BREAKER_THRESHOLD,
+    CIRCUIT_BREAKER_RESET_SECONDS,
+    REFRESH_INTERVAL_SECONDS,
+    YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS,
+    YAHOO_TIMEOUT_SECONDS,
+)
 from dashboard.models import Quote
 
 MAX_PRICE_HISTORY = 60  # keep last 60 price samples per asset
+REFRESH_CYCLE_TIMEOUT_SECONDS = 120  # watchdog: abort cycle if it takes longer
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -44,11 +58,14 @@ class DashboardService:
     async def start(self) -> None:
         """Initialise the HTTP client."""
         from dashboard.api.client import HttpClient
-        from dashboard.config import COINGECKO_BASE_URL
 
         self._http_client = HttpClient(
             base_url=COINGECKO_BASE_URL,
-            timeout_seconds=10.0,
+            timeout_seconds=HTTP_TIMEOUT_SECONDS,
+            max_retries=MAX_RETRIES,
+            backoff_base_seconds=BACKOFF_BASE_SECONDS,
+            circuit_breaker_threshold=CIRCUIT_BREAKER_THRESHOLD,
+            circuit_breaker_reset_seconds=CIRCUIT_BREAKER_RESET_SECONDS,
         )
         await self._http_client.__aenter__()
 
@@ -62,25 +79,35 @@ class DashboardService:
         """Run one full refresh cycle: crypto (batched) then stocks (sequential).
 
         If a cycle is already in progress, this returns immediately (no overlap).
+        A watchdog timeout prevents a stuck cycle from blocking all future refreshes.
         """
         async with self._lock:
             if self._state._cycle_in_progress:
+                logger.warning("Refresh cycle already in progress, skipping")
                 return
             self._state._cycle_in_progress = True
             self._state._last_cycle_start = time.monotonic()
 
         try:
-            # Crypto — single batched call
-            crypto_quotes = await fetch_crypto_quotes(self._http_client)
-            for crypto_id, quote in crypto_quotes.items():
-                self._update_asset(crypto_id, quote)
+            # Watchdog: abort if cycle takes too long
+            async with asyncio.timeout(REFRESH_CYCLE_TIMEOUT_SECONDS):
+                # Crypto — single batched call
+                logger.info("Fetching crypto quotes")
+                crypto_quotes = await fetch_crypto_quotes(self._http_client)
+                for crypto_id, quote in crypto_quotes.items():
+                    self._update_asset(crypto_id, quote)
 
-            # Stocks — sequential via run_in_executor inside fetch_stock_quotes
-            stock_quotes = await fetch_stock_quotes(
-                delay_seconds=1.0
-            )
-            for symbol, quote in stock_quotes.items():
-                self._update_asset(symbol, quote)
+                # Stocks — sequential via run_in_executor inside fetch_stock_quotes
+                logger.info("Fetching stock quotes")
+                stock_quotes = await fetch_stock_quotes(
+                    delay_seconds=YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS
+                )
+                for symbol, quote in stock_quotes.items():
+                    self._update_asset(symbol, quote)
+        except asyncio.TimeoutError:
+            logger.error("Refresh cycle timed out after %ds", REFRESH_CYCLE_TIMEOUT_SECONDS)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Refresh cycle failed: %s", exc)
         finally:
             async with self._lock:
                 self._state._cycle_in_progress = False
@@ -101,6 +128,7 @@ class DashboardService:
                 consecutive_failures=0,
                 price_history=history,
             )
+            logger.debug("Updated %s: price=%s", key, quote.price)
         else:
             # Failure: keep last known price if we have one, but record error state
             if existing is not None:
@@ -115,12 +143,14 @@ class DashboardService:
                     error=quote.error,
                 )
                 existing.consecutive_failures += 1
+                logger.warning("Asset %s failed: %s (consecutive failures: %d)", key, quote.error, existing.consecutive_failures)
             else:
                 self._state.assets[key] = AssetState(
                     quote=quote,
                     last_successful_update=None,
                     consecutive_failures=1,
                 )
+                logger.warning("Asset %s failed on first attempt: %s", key, quote.error)
 
     def get_quote(self, key: str) -> Optional[Quote]:
         """Return the current quote for an asset (last known value on failure)."""
@@ -132,11 +162,11 @@ class DashboardService:
         return {key: asset.quote for key, asset in self._state.assets.items()}
 
     def get_price_history(self, key: str, n: Optional[int] = None) -> list[float]:
-        """Return the price history for an asset, optionally limited to n samples."""
+        """Return a copy of the price history for an asset, optionally limited to n samples."""
         asset = self._state.assets.get(key)
         if asset is None:
             return []
-        history = asset.price_history
+        history = list(asset.price_history)  # return a copy, not the internal list
         if n is not None:
             history = history[-n:]
         return history
