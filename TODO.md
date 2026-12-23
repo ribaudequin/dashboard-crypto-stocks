@@ -15,7 +15,9 @@
 - [ ] Manual testing on terminal
 
 ## 🔨 Next Steps
-- [ ] User approval of updated PLANO.md, then scaffold project and install dependencies
+- [ ] Scaffold project: pyproject.toml, src/, tests/, install dependencies
+- [ ] Implement data layer (api/, service.py)
+- [ ] Implement Textual UI (widgets.py, screens.py, styles.css)
 
 ## Progress
 - **Done**: PLANO.md and TODO.md drafted and revised after adversarial review
