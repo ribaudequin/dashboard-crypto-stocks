@@ -69,6 +69,16 @@ def _sign(value: float) -> int:
     return (value > 0) - (value < 0)
 
 
+def ema_gap_percent(history: list[float]) -> Optional[float]:
+    """Percent distance of the fast EMA above/below the slow EMA."""
+    if len(history) < MIN_HISTORY:
+        return None
+    slow = ema(history, EMA_SLOW)
+    if slow == 0:
+        return None
+    return (ema(history, EMA_FAST) - slow) / slow * 100.0
+
+
 def technical_signal(history: list[float]) -> Optional[TechnicalSignal]:
     """Compute the composite buy/sell/hold signal, or None with too little data."""
     if len(history) < MIN_HISTORY:

@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 
+from dashboard.analysis import ema_gap_percent
 from dashboard.logos import asset_accent
 from dashboard.models import Quote
 from dashboard.screens import (
@@ -14,6 +15,9 @@ from dashboard.screens import (
 from dashboard.widgets import (
     PRO_COLUMN_WIDTHS,
     PRO_FULL_COLUMNS,
+    PRO_FULL_MIN_WIDTH,
+    PRO_MID_MIN_WIDTH,
+    PRO_NARROW_COLUMNS,
     pro_column_widths,
     pro_columns_for_width,
     build_table_header,
@@ -48,19 +52,22 @@ def test_professional_is_default_and_c_layout_cycles_three_modes():
 
 
 def test_pro_columns_shrink_with_width():
-    """Full table drops metadata then sparkline at the 110/90 thresholds."""
-    assert pro_columns_for_width(120) == PRO_FULL_COLUMNS
-    assert pro_columns_for_width(110) == PRO_FULL_COLUMNS
-    assert "source" not in pro_columns_for_width(109)
-    mid = pro_columns_for_width(90)
-    assert "spark" in mid and "source" not in mid and "updated" not in mid
-    narrow = pro_columns_for_width(89)
-    assert narrow == ("asset", "price", "percent", "signal", "rsi", "status")
+    """Thresholds derive from base widths: 117 full, 96 mid, 80 narrow."""
+    assert (PRO_FULL_MIN_WIDTH, PRO_MID_MIN_WIDTH) == (117, 96)
+    assert pro_columns_for_width(PRO_FULL_MIN_WIDTH) == PRO_FULL_COLUMNS
+    assert pro_columns_for_width(PRO_FULL_MIN_WIDTH - 1) == pro_columns_for_width(
+        PRO_MID_MIN_WIDTH
+    )
+    mid = pro_columns_for_width(PRO_MID_MIN_WIDTH)
+    assert "spark" in mid and "ema" in mid
+    assert "source" not in mid and "updated" not in mid
+    assert pro_columns_for_width(PRO_MID_MIN_WIDTH - 1) == PRO_NARROW_COLUMNS
+    assert pro_columns_for_width(80) == PRO_NARROW_COLUMNS
 
 
 def test_pro_column_widths_fill_the_available_width():
     """Extra table width is shared by all columns, never shrinking below base."""
-    for screen_width in (140, 120, 110, 104, 90, 80):
+    for screen_width in (140, 120, 117, 116, 104, 96, 95, 80):
         columns = pro_columns_for_width(screen_width)
         total = screen_width - 4  # board padding (1 each side) + row padding (1 each side)
         widths = pro_column_widths(columns, total)
@@ -88,7 +95,7 @@ def test_header_and_row_share_exact_full_width():
     """Header and row fill the full content width for every breakpoint."""
     quote = _quote()
     history = [100.0 + i for i in range(25)]
-    for screen_width in (120, 110, 104, 90, 80):
+    for screen_width in (120, 117, 104, 96, 80):
         columns = pro_columns_for_width(screen_width)
         total = screen_width - 4
         widths = pro_column_widths(columns, total)
@@ -117,6 +124,9 @@ def test_pro_row_shows_all_fields_without_icons_or_logos():
     assert "live" in plain
     assert "▲" not in plain and "▼" not in plain and "■" not in plain
     assert "100.0" in plain
+    gap = ema_gap_percent(history)
+    assert gap is not None and gap > 0
+    assert f"+{gap:.2f}%" in plain
 
 
 def test_value_columns_are_right_aligned_in_header_and_row():
@@ -174,6 +184,18 @@ def test_pro_row_missing_data_shows_dashes_and_status():
     assert "offline" in plain
     assert "COMPRA" not in plain and "VENDA" not in plain and "MANTER" not in plain
     assert PRO_COLUMN_WIDTHS["status"] >= len("offline")
+
+
+def test_header_includes_ema_gap_column():
+    """Header shows EMA GAP; short history shows a dash in that column."""
+    columns = PRO_FULL_COLUMNS
+    widths = pro_column_widths(columns, 116)
+    header = build_table_header(columns, widths).plain
+    row = build_table_row("bitcoin", _quote(), [1.0, 2.0, 3.0], columns, widths).plain
+    idx = columns.index("ema")
+    start = sum(widths[:idx]) + 2 * idx
+    assert header[start:start + widths[idx]].strip() == "EMA GAP"
+    assert row[start:start + widths[idx]].strip() == "—"
 
 
 def test_pro_row_stock_source_maps_to_yahoo():

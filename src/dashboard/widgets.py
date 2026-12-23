@@ -11,6 +11,7 @@ from dashboard.analysis import (
     SIGNAL_BUY,
     SIGNAL_HOLD,
     SIGNAL_SELL,
+    ema_gap_percent,
     rsi,
     technical_signal,
 )
@@ -305,27 +306,13 @@ def build_card_text(
 
 
 # Professional table mode (default): one plain-text line per asset, no logos
-PRO_FULL_MIN_WIDTH = 110
-PRO_MID_MIN_WIDTH = 90
-PRO_FULL_COLUMNS = (
-    "asset",
-    "price",
-    "percent",
-    "signal",
-    "rsi",
-    "spark",
-    "source",
-    "updated",
-    "status",
-)
-PRO_MID_COLUMNS = ("asset", "price", "percent", "signal", "rsi", "spark", "status")
-PRO_NARROW_COLUMNS = ("asset", "price", "percent", "signal", "rsi", "status")
 PRO_COLUMN_WIDTHS = {
-    "asset": 18,
+    "asset": 17,
     "price": 12,
     "percent": 8,
-    "signal": 8,
+    "signal": 7,
     "rsi": 5,
+    "ema": 8,
     "spark": 14,
     "source": 9,
     "updated": 8,
@@ -337,11 +324,52 @@ PRO_COLUMN_HEADERS = {
     "percent": "24H %",
     "signal": "SIGNAL",
     "rsi": "RSI",
+    "ema": "EMA GAP",
     "spark": "TREND",
     "source": "SOURCE",
     "updated": "UPDATED",
     "status": "STATUS",
 }
+PRO_FULL_COLUMNS = (
+    "asset",
+    "price",
+    "percent",
+    "signal",
+    "rsi",
+    "ema",
+    "spark",
+    "source",
+    "updated",
+    "status",
+)
+PRO_MID_COLUMNS = (
+    "asset",
+    "price",
+    "percent",
+    "signal",
+    "rsi",
+    "ema",
+    "spark",
+    "status",
+)
+PRO_NARROW_COLUMNS = (
+    "asset",
+    "price",
+    "percent",
+    "signal",
+    "rsi",
+    "ema",
+    "status",
+)
+
+
+def _min_screen_width(columns: tuple[str, ...]) -> int:
+    """Smallest terminal width that fits a column set (base widths + padding)."""
+    return sum(PRO_COLUMN_WIDTHS[c] for c in columns) + 2 * (len(columns) - 1) + 4
+
+
+PRO_FULL_MIN_WIDTH = _min_screen_width(PRO_FULL_COLUMNS)
+PRO_MID_MIN_WIDTH = _min_screen_width(PRO_MID_COLUMNS)
 PRO_SOURCE_LABELS = {"coingecko": "CoinGecko", "yfinance": "Yahoo"}
 
 
@@ -424,6 +452,7 @@ def build_table_row(
     percent = quote.change_percent_24h if quote is not None else None
     signal = technical_signal(history)
     rsi_value = rsi(history)
+    ema_gap = ema_gap_percent(history)
 
     row = Text()
     for i, (column, width) in enumerate(zip(columns, widths)):
@@ -457,6 +486,14 @@ def build_table_row(
         elif column == "rsi":
             text = f"{rsi_value:.1f}" if rsi_value is not None else "—"
             _append_cell(row, text, width, "right", COLOR_TEXT)
+        elif column == "ema":
+            _append_cell(
+                row,
+                format_percent_only(ema_gap),
+                width,
+                "right",
+                f"bold {change_color(ema_gap)}",
+            )
         elif column == "spark":
             spark = render_sparkline(history, width=width)
             _append_cell(row, spark, width, "right", spark_color(history))

@@ -11,6 +11,7 @@ from dashboard.analysis import (
     SIGNAL_HOLD,
     SIGNAL_SELL,
     ema,
+    ema_gap_percent,
     rsi,
     technical_signal,
 )
@@ -75,3 +76,14 @@ def test_technical_signal_hold_on_flat_series():
     assert signal.label == SIGNAL_HOLD
     assert signal.icon == ICON_HOLD
     assert signal.score == 0
+
+
+def test_ema_gap_percent_sign_and_guards():
+    """Fast EMA above slow gives a positive gap; short/zero series give None."""
+    rising = [100.0 + i * 2.0 for i in range(30)]
+    falling = [200.0 - i * 2.0 for i in range(30)]
+    assert ema_gap_percent(rising) > 0
+    assert ema_gap_percent(falling) < 0
+    assert ema_gap_percent([100.0] * 25) == pytest.approx(0.0)
+    assert ema_gap_percent([100.0] * 20) is None
+    assert ema_gap_percent([0.0] * 25) is None
