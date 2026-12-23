@@ -7,6 +7,12 @@ from typing import Optional
 from rich.text import Text
 from textual.widgets import Static
 
+from dashboard.analysis import (
+    SIGNAL_BUY,
+    SIGNAL_HOLD,
+    SIGNAL_SELL,
+    technical_signal,
+)
 from dashboard.logos import LOGO_LINES, asset_accent, logo_lines
 
 # Sparkline characters from lowest to highest
@@ -35,7 +41,7 @@ ASSET_NAMES = {
     "solana": "Solana",
     "zcash": "Zcash",
     "amd": "AMD",
-    "ant": "Ant",
+    "ant": "Anthropic",
     "nvda": "NVIDIA",
     "tsla": "Tesla",
     "meta": "Meta",
@@ -57,6 +63,12 @@ COLOR_OFFLINE = "#ff3b5c"
 
 SPARKLINE_WIDTH = 14
 COMPACT_SPARKLINE_WIDTH = 10
+
+SIGNAL_COLORS = {
+    SIGNAL_BUY: COLOR_UP,
+    SIGNAL_SELL: COLOR_DOWN,
+    SIGNAL_HOLD: COLOR_FLAT,
+}
 
 
 def format_price(price: Optional[float]) -> str:
@@ -226,11 +238,34 @@ def build_card_lines(
         arrow = "▼"
     else:
         arrow = "■"
+    signal = technical_signal(history)
     line2 = Text()
-    line2.append(f"{arrow} ", style=change_color(percent))
-    line2.append(format_percent_only(percent), style=f"bold {change_color(percent)}")
-    if tag:
-        line2.append(tag, style=dot_color)
+    if compact:
+        # Tight width: percent without its own arrow (colour and sign carry
+        # direction), no text tag (the status dot already shows it), so the
+        # full signal fits in 16 characters beside the logo at 104 columns.
+        line2.append(
+            format_percent_only(percent), style=f"bold {change_color(percent)}"
+        )
+        if signal is not None:
+            line2.append(" ")
+            line2.append(
+                f"{signal.icon} {signal.label}",
+                style=f"bold {SIGNAL_COLORS[signal.label]}",
+            )
+    else:
+        line2.append(f"{arrow} ", style=change_color(percent))
+        line2.append(
+            format_percent_only(percent), style=f"bold {change_color(percent)}"
+        )
+        if signal is not None:
+            line2.append("  ")
+            line2.append(
+                f"{signal.icon} {signal.label}",
+                style=f"bold {SIGNAL_COLORS[signal.label]}",
+            )
+        if tag:
+            line2.append(tag, style=dot_color)
 
     if compact:
         spark = render_sparkline(history, width=COMPACT_SPARKLINE_WIDTH)

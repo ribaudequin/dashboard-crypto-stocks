@@ -71,3 +71,58 @@ def test_build_card_text_compact_has_accent_bar_and_short_time():
     assert "$50,000.00" in lines[1]
     assert "+2.00%" in lines[2]
     assert lines[3].strip().endswith(quote.updated_at.strftime("%H:%M"))
+
+
+def test_build_card_text_shows_signal_in_both_layouts():
+    """Rising history adds the ▲ COMPRA signal in comfortable and compact cards."""
+    quote = Quote(
+        symbol="BTC",
+        name="Bitcoin",
+        price=50000.0,
+        change_24h=1000.0,
+        change_percent_24h=2.0,
+        updated_at=datetime.now(timezone.utc),
+        source="test",
+    )
+    history = [100.0 + i * 2.0 for i in range(25)]
+
+    comfortable = build_card_text("bitcoin", quote, history).plain.splitlines()
+    compact = build_card_text("bitcoin", quote, history, compact=True).plain.splitlines()
+
+    assert "▲ COMPRA" in comfortable[2]
+    assert "▲ COMPRA" in compact[2]
+
+
+def test_build_card_text_hides_signal_with_short_history():
+    """Too little history shows no buy/sell/hold signal."""
+    quote = Quote(
+        symbol="BTC",
+        name="Bitcoin",
+        price=50000.0,
+        change_24h=1000.0,
+        change_percent_24h=2.0,
+        updated_at=datetime.now(timezone.utc),
+        source="test",
+    )
+    lines = build_card_text("bitcoin", quote, [1.0, 2.0, 3.0]).plain.splitlines()
+    assert "COMPRA" not in lines[2]
+    assert "VENDA" not in lines[2]
+    assert "MANTER" not in lines[2]
+
+
+def test_compact_card_fits_104_columns_with_worst_case_text():
+    """Compact card lines never exceed 31 columns (text width 31 at 104 cols)."""
+    quote = Quote(
+        symbol="BTC",
+        name="Bitcoin",
+        price=123456.78,
+        change_24h=None,
+        change_percent_24h=-18.55,
+        updated_at=datetime.now(timezone.utc),
+        source="test",
+        error="stale",
+    )
+    history = [1000.0 - i * 2.0 for i in range(25)]
+    lines = build_card_text("bitcoin", quote, history, compact=True).plain.splitlines()
+    assert "▼ VENDA" in lines[2]
+    assert all(len(line) <= 31 for line in lines)

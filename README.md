@@ -9,6 +9,7 @@ A visually striking terminal (TUI) dashboard showing live prices for 4 cryptocur
 - **Neon trading-floor UI:** dark theme, brand-coloured asset cards, 8-bit pixel-art logos (half-block characters), sparkline mini-charts, live clock and refresh countdown
 - **Two layouts:** comfortable cards (2 columns, default) or compact cards (3 columns, all 13 assets fit on one screen) — toggle with `c`
 - **Real sparkline history:** 7 days for crypto (one batched CoinGecko `/coins/markets` call with `sparkline=true`) and 5 days for stocks (Yahoo `range=5d&interval=15m`), loaded at startup and refreshed every 60 s
+- **Technical signal:** each card shows ▲ COMPRA / ▼ VENDA / ■ MANTER from a composite score (RSI 14, EMA 9 vs 21, momentum, trend) on the price history — informational only, not financial advice
 - **Auto-refresh:** on startup and every 60 seconds, respecting free API rate limits (sequential, batched calls)
 - **Graceful degradation:** last known value kept when an API fails; per-asset error state
 - **Non-blocking:** network I/O runs outside the Textual event loop — UI never freezes
@@ -74,6 +75,7 @@ dashboard-crypto-stocks/
 │       │   ├── coingecko.py # CoinGecko client (batched single call)
 │       │   └── yfinance.py # Yahoo Finance chart API client
 │       ├── service.py      # Refresh orchestration, cache, error state
+│       ├── analysis.py     # Technical signal (RSI, EMA, momentum, trend)
 │       ├── logos.py        # 8-bit pixel-art logos + brand accent colours
 │       ├── widgets.py      # Reusable widgets (asset cards, price format, sparklines, compact mode)
 │       ├── screens.py      # Main dashboard screen layout
