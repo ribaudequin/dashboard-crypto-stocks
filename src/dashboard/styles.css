@@ -1,8 +1,14 @@
-/* Neon "Hollywood" terminal theme */
+/* Neon "Hollywood" terminal theme — high contrast, vibrant colours */
 
 Screen {
-    background: #0a0a0a;
+    background: #050505;
     color: #e0e0e0;
+}
+
+Header {
+    background: #0a0a0a;
+    color: #00ff9d;
+    text-style: bold;
 }
 
 #crypto-title {
@@ -19,19 +25,14 @@ Screen {
     margin: 1 0 0 0;
 }
 
-#crypto-panel, #stocks-panel {
-    border: solid #1a1a2e;
-    background: #0f0f0f;
+#main-container {
+    background: #0a0a0a;
     margin: 0 1;
     padding: 0 1;
 }
 
-#crypto-panel > Label, #stocks-panel > Label {
-    margin: 0 0 1 0;
-}
-
 DataTable {
-    background: #0f0f0f;
+    background: #0a0a0a;
     color: #e0e0e0;
 }
 
@@ -41,16 +42,7 @@ DataTable > .datatable--header {
     text-style: bold;
 }
 
-/* Crypto rows — green neon accent */
-#crypto-table > .datatable--row {
-    color: #e0e0e0;
-}
-
-/* Stock rows — blue neon accent */
-#stocks-table > .datatable--row {
-    color: #e0e0e0;
-}
-
+/* Price columns */
 .price-up {
     color: #00ff9d;
     text-style: bold;
@@ -65,12 +57,32 @@ DataTable > .datatable--header {
     color: #ffff00;
 }
 
+/* Sparkline sparkle colours */
+.spark-up {
+    color: #00ff9d;
+}
+
+.spark-down {
+    color: #ff0044;
+}
+
+.spark-neutral {
+    color: #ffff00;
+}
+
 #status-bar {
     color: #888888;
     text-align: center;
     margin: 1 0 0 0;
+    text-style: bold;
 }
 
 .small-muted {
     color: #666666;
+}
+
+Footer {
+    background: #0a0a0a;
+    color: #00bfff;
+    text-style: bold;
 }

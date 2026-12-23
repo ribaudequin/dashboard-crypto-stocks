@@ -3,11 +3,29 @@
 from datetime import datetime
 from typing import Optional
 
-from dashboard.models import Quote
-from dashboard.config import NEON_GREEN, NEON_PINK, NEON_YELLOW
+from dashboard.config import NEON_GREEN, NEON_PINK, NEON_BLUE, NEON_YELLOW
 
 # Sparkline characters from lowest to highest
 _SPARKLINE_CHARS = "▁▂▃▄▅▆▇█"
+
+# Asset symbols / emojis for visual identity in the terminal
+ASSET_SYMBOLS = {
+    # Cryptocurrencies
+    "bitcoin": "₿",
+    "ethereum": "Ξ",
+    "solana": "◐",
+    "zcash": "Ⓩ",
+    # Stocks
+    "AMD": "🔴",
+    "ANT": "🟣",
+    "NVDA": "🟢",
+    "TSLA": "⚡",
+    "META": "📘",
+    "SPCX": "🚀",
+    "AAPL": "🍎",
+    "IBM": "🟦",
+    "GOOGL": "🔵",
+}
 
 
 def format_price(price: Optional[float]) -> str:
@@ -21,6 +39,14 @@ def format_change(change: Optional[float], percent: Optional[float]) -> str:
         return "—"
     sign = "+" if change >= 0 else ""
     return f"{sign}{change:,.2f} ({sign}{percent:.2f}%)"
+
+
+def format_percent_only(percent: Optional[float]) -> str:
+    """Format just the percentage with a sign and no absolute value."""
+    if percent is None:
+        return "—"
+    sign = "+" if percent >= 0 else ""
+    return f"{sign}{percent:.2f}%"
 
 
 def change_style(change: Optional[float]) -> str:
@@ -39,6 +65,11 @@ def format_updated_at(updated_at: Optional[datetime]) -> str:
     return updated_at.strftime("%H:%M:%S")
 
 
+def asset_symbol(key: str) -> str:
+    """Return a visual symbol/emoji for the given asset key."""
+    return ASSET_SYMBOLS.get(key.lower(), "●")
+
+
 def render_sparkline(prices: list[float], width: int = 20) -> str:
     """Render a unicode sparkline from a list of prices.
 
@@ -54,12 +85,15 @@ def render_sparkline(prices: list[float], width: int = 20) -> str:
     sample = prices[-width:]
 
     # Pad left with the minimum sparkline char if fewer samples than width
-    # (honest: we don't know earlier values, so we show the lowest level)
     if len(sample) < width:
-        sample = ["__PAD__"] * (width - len(sample)) + sample  # placeholder, replaced below
+        sample = ["__PAD__"] * (width - len(sample)) + sample  # placeholder
 
-    mn = min([p for p in sample if p != "__PAD__"])
-    mx = max([p for p in sample if p != "__PAD__"])
+    real_values = [p for p in sample if p != "__PAD__"]
+    if not real_values:
+        return "▁" * width
+
+    mn = min(real_values)
+    mx = max(real_values)
     if mx == mn:
         return "▄" * width  # flat line
 

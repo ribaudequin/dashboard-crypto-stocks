@@ -12,9 +12,11 @@ from textual.widgets import DataTable, Footer, Header, Label, Static
 
 from dashboard.service import DashboardService
 from dashboard.widgets import (
+    asset_symbol,
     change_style,
     format_change,
     format_price,
+    format_percent_only,
     format_updated_at,
     render_sparkline,
     sparkline_style,
@@ -58,14 +60,12 @@ class DashboardScreen(Screen):
         self._stocks_table = self.query_one("#stocks-table", DataTable)
         self._status = self.query_one("#status-bar", Static)
 
-        # Define columns (5 columns always; narrower terminals will just look compact)
         self._crypto_table.add_columns("Symbol", "Price", "24h Change", "Sparkline", "Updated")
         self._stocks_table.add_columns("Symbol", "Price", "24h Change", "Sparkline", "Updated")
 
         self._populate_tables()
         self._update_status()
 
-        # Start auto-refresh loop (60 seconds) — single source of truth
         self._refresh_task = asyncio.create_task(self._auto_refresh_loop())
 
     async def on_unmount(self) -> None:
@@ -98,33 +98,37 @@ class DashboardScreen(Screen):
         self._crypto_table.clear()
         for cid in CRYPTO_IDS:
             q = quotes.get(cid)
-            row = self._quote_row(q, cid)
+            row = self._quote_row(q, cid, is_crypto=True)
             self._crypto_table.add_row(*row, key=cid)
 
         # Stocks — blue neon theme
         self._stocks_table.clear()
         for symbol in STOCK_SYMBOLS:
             q = quotes.get(symbol)
-            row = self._quote_row(q, symbol)
+            row = self._quote_row(q, symbol, is_crypto=False)
             self._stocks_table.add_row(*row, key=symbol)
 
     def _quote_row(
         self,
         quote,
         key: str,
+        *,
+        is_crypto: bool,
     ) -> tuple[str, str, str, str, str]:
-        if quote is None:
-            return ("—", "N/D", "—", "▁" * 20, "—")
+        symbol_icon = asset_symbol(key)
 
-        style_class = change_style(quote.change_24h)
-        change_text = f"[{style_class}]{format_change(quote.change_24h, quote.change_percent_24h)}[/]"
+        if quote is None:
+            return (symbol_icon, "N/D", "—", "▁" * 20, "—")
+
+        style_class = change_style(quote.change_percent_24h)
+        change_text = f"[{style_class}]{format_percent_only(quote.change_percent_24h)}[/]"
 
         history = self._service.get_price_history(key, n=20)
         spark = render_sparkline(history, width=20)
         spark_style = sparkline_style(history)
 
         return (
-            quote.symbol,
+            f"{symbol_icon} {key.upper() if is_crypto else key}",
             format_price(quote.price),
             change_text,
             f"[{spark_style}]{spark}[/]",
