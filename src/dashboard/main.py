@@ -3,7 +3,9 @@
 import logging
 import os
 import tempfile
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import Optional
 
 from textual.app import App
 from textual.binding import Binding
@@ -12,20 +14,43 @@ from dashboard.screens import DashboardScreen
 from dashboard.service import DashboardService
 
 LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+LOG_MAX_BYTES = 1_000_000
+LOG_BACKUP_COUNT = 3
 
 
-def _configure_logging() -> Path:
-    """Send logs to a file so they never draw over the Textual interface."""
+def _file_handler(path: Path) -> logging.Handler:
+    return RotatingFileHandler(
+        path,
+        maxBytes=LOG_MAX_BYTES,
+        backupCount=LOG_BACKUP_COUNT,
+        encoding="utf-8",
+    )
+
+
+def _configure_logging() -> Optional[Path]:
+    """Send logs to a rotating file so they never draw over the interface.
+
+    Tries the state directory first, then the temp directory, and finally
+    falls back to discarding logs (NullHandler) so the app always starts.
+    Returns the log file path in use, or None when logging to file is disabled.
+    """
     state_home = os.environ.get("XDG_STATE_HOME")
     base_dir = Path(state_home) if state_home else Path.home() / ".local" / "state"
-    log_dir = base_dir / "dashboard-crypto-stocks"
-    try:
-        log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = log_dir / "dashboard.log"
-        handler = logging.FileHandler(log_path, encoding="utf-8")
-    except OSError:
-        log_path = Path(tempfile.gettempdir()) / "dashboard-crypto-stocks.log"
-        handler = logging.FileHandler(log_path, encoding="utf-8")
+    candidates = (
+        base_dir / "dashboard-crypto-stocks" / "dashboard.log",
+        Path(tempfile.gettempdir()) / "dashboard-crypto-stocks.log",
+    )
+
+    handler: logging.Handler = logging.NullHandler()
+    log_path: Optional[Path] = None
+    for candidate in candidates:
+        try:
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+            handler = _file_handler(candidate)
+            log_path = candidate
+            break
+        except OSError:
+            continue
 
     logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, handlers=[handler], force=True)
     # httpx logs every request at INFO; keep the log file focused on our own events.

@@ -15,9 +15,7 @@ from dashboard.config import (
     BACKOFF_BASE_SECONDS,
     CIRCUIT_BREAKER_THRESHOLD,
     CIRCUIT_BREAKER_RESET_SECONDS,
-    REFRESH_INTERVAL_SECONDS,
     YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS,
-    YAHOO_TIMEOUT_SECONDS,
 )
 from dashboard.models import Quote
 
@@ -46,7 +44,6 @@ class ServiceState:
     _last_cycle_start: Optional[float] = None
     _last_cycle_end: Optional[float] = None
     _cycle_in_progress: bool = False
-    _auto_refresh_task: Optional[asyncio.Task] = None
 
 
 def _downsample(values: list[float], target: int) -> list[float]:
@@ -82,8 +79,7 @@ class DashboardService:
         await self._http_client.__aenter__()
 
     async def stop(self) -> None:
-        """Close the HTTP client and cancel auto-refresh."""
-        await self.stop_auto_refresh()
+        """Close the HTTP client."""
         if self._http_client is not None:
             await self._http_client.__aexit__(None, None, None)
 
@@ -212,24 +208,3 @@ class DashboardService:
     def last_cycle_end(self) -> Optional[float]:
         """Monotonic timestamp of when the last cycle finished, if any."""
         return self._state._last_cycle_end
-
-    async def start_auto_refresh(self, interval_seconds: float = REFRESH_INTERVAL_SECONDS) -> None:
-        """Start a background auto-refresh loop at the given interval."""
-        await self.stop_auto_refresh()
-
-        async def _loop() -> None:
-            while True:
-                await asyncio.sleep(interval_seconds)
-                await self.refresh_all()
-
-        self._state._auto_refresh_task = asyncio.create_task(_loop())
-
-    async def stop_auto_refresh(self) -> None:
-        """Cancel the auto-refresh loop if running."""
-        if self._state._auto_refresh_task is not None:
-            self._state._auto_refresh_task.cancel()
-            try:
-                await self._state._auto_refresh_task
-            except asyncio.CancelledError:
-                pass
-            self._state._auto_refresh_task = None

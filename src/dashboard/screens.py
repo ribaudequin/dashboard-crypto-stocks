@@ -21,7 +21,7 @@ STOCK_SYMBOLS = YAHOO_STOCK_SYMBOLS
 
 COLOR_ACCENT = "#22d3ee"
 COLOR_STOCKS = "#38bdf8"
-COLOR_MUTED = "#64748b"
+COLOR_MUTED = "#94a3b8"
 COLOR_TEXT = "#e2e8f0"
 COLOR_UP = "#00ffa3"
 COLOR_WARN = "#ffd166"
@@ -102,7 +102,6 @@ class DashboardScreen(Screen):
                 await self._refresh_task
             except asyncio.CancelledError:
                 pass
-        await self._service.stop_auto_refresh()
 
     async def on_resize(self, event) -> None:
         """Rebuild compact rows when the column count changes with the width."""

@@ -3,8 +3,8 @@
 import asyncio
 import logging
 import time
-from dataclasses import dataclass, field
-from typing import Callable, Optional
+from dataclasses import dataclass
+from typing import Optional
 
 import httpx
 

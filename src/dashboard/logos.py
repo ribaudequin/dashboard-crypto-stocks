@@ -225,11 +225,6 @@ def asset_accent(key: str) -> str:
     return ASSET_ACCENTS.get(_normalize(key), "#64748b")
 
 
-def has_logo(key: str) -> bool:
-    """Whether a pixel-art logo exists for the asset key."""
-    return _normalize(key) in _LOGOS
-
-
 def logo_lines(key: str) -> list[Text]:
     """Render the pixel-art logo as LOGO_LINES Rich Text lines (10 chars each)."""
     logo = _LOGOS.get(_normalize(key))
@@ -262,8 +257,3 @@ def logo_lines(key: str) -> list[Text]:
                 line.append(" ")
         lines.append(line)
     return lines
-
-
-def render_logo(key: str) -> Text:
-    """Render the full pixel-art logo as one multiline Rich Text."""
-    return Text("\n").join(logo_lines(key))

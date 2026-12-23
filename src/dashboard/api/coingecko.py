@@ -1,35 +1,30 @@
 """CoinGecko API client — batched single call for all crypto quotes and 7d history."""
 
-import asyncio
 import logging
 from datetime import datetime, timezone
 
 from dashboard.api.client import CircuitBreakerOpenError, HttpClient
-from dashboard.config import (
-    COINGECKO_BASE_URL,
-    COINGECKO_CRYPTO_IDS,
-    COINGECKO_TIMEOUT_SECONDS,
-    COINGECKO_VS_CURRENCY,
-)
+from dashboard.config import COINGECKO_CRYPTO_IDS, COINGECKO_VS_CURRENCY
 from dashboard.models import Quote
 
 logger = logging.getLogger(__name__)
 
 
+def _error_quote(crypto_id: str, error: str) -> Quote:
+    return Quote(
+        symbol=crypto_id.upper(),
+        name=crypto_id.capitalize(),
+        price=None,
+        change_24h=None,
+        change_percent_24h=None,
+        updated_at=None,
+        source="coingecko",
+        error=error,
+    )
+
+
 def _error_quotes(error: str) -> dict[str, Quote]:
-    return {
-        crypto_id: Quote(
-            symbol=crypto_id.upper(),
-            name=crypto_id.capitalize(),
-            price=None,
-            change_24h=None,
-            change_percent_24h=None,
-            updated_at=None,
-            source="coingecko",
-            error=error,
-        )
-        for crypto_id in COINGECKO_CRYPTO_IDS
-    }
+    return {crypto_id: _error_quote(crypto_id, error) for crypto_id in COINGECKO_CRYPTO_IDS}
 
 
 async def fetch_crypto_quotes(
@@ -79,7 +74,7 @@ async def fetch_crypto_quotes(
         for crypto_id in COINGECKO_CRYPTO_IDS:
             entry = by_id.get(crypto_id)
             if entry is None:
-                quotes[crypto_id] = _error_quotes("No data returned")[crypto_id]
+                quotes[crypto_id] = _error_quote(crypto_id, "No data returned")
                 continue
 
             price = entry.get("current_price")
@@ -113,11 +108,3 @@ async def fetch_crypto_quotes(
         logger.error("CoinGecko response parsing failed: %s", exc)
         return _error_quotes(f"Parse error: {exc}"), {}
 
-
-async def fetch_crypto_quotes_with_delay(
-    client: HttpClient,
-    delay_seconds: float = 0.5,
-) -> tuple[dict[str, Quote], dict[str, list[float]]]:
-    """Fetch crypto quotes with a small delay to be gentle on the rate limit."""
-    await asyncio.sleep(delay_seconds)
-    return await fetch_crypto_quotes(client)

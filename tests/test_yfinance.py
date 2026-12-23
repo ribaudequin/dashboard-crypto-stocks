@@ -1,5 +1,8 @@
 """Mocked tests for the Yahoo Finance chart client (quote + 5-day history)."""
 
+import asyncio
+from types import SimpleNamespace
+
 import pytest
 import requests
 
@@ -29,9 +32,9 @@ def _payload():
 
 
 class _FakeResponse:
-    def __init__(self, payload):
-        self.status_code = 200
-        self.headers = {}
+    def __init__(self, payload, status_code=200, headers=None):
+        self.status_code = status_code
+        self.headers = headers or {}
         self._payload = payload
 
     def raise_for_status(self):
@@ -141,3 +144,52 @@ async def test_fetch_stock_quotes_continues_after_one_symbol_failure(monkeypatch
     # one session per symbol, all closed
     assert len(_FakeSession.instances) == 2
     assert all(s.closed for s in _FakeSession.instances)
+
+
+@pytest.mark.asyncio
+async def test_fetch_stock_quotes_waits_between_symbols_only(monkeypatch):
+    """The delay is applied between symbols, not after the last one."""
+    monkeypatch.setattr(yahoo, "YAHOO_STOCK_SYMBOLS", ["AMD", "NVDA"])
+    monkeypatch.setattr(yahoo.requests, "Session", _FakeSession)
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(
+        yahoo,
+        "asyncio",
+        SimpleNamespace(sleep=fake_sleep, get_running_loop=asyncio.get_running_loop),
+    )
+
+    quotes, histories = await yahoo.fetch_stock_quotes(delay_seconds=2.5)
+
+    assert set(quotes) == {"AMD", "NVDA"}
+    assert sleeps == [2.5]
+    assert set(histories) == {"AMD", "NVDA"}
+
+
+def test_fetch_one_symbol_honours_retry_after_on_429(monkeypatch):
+    """A 429 response waits for Retry-After, retries and succeeds."""
+    sleeps = []
+    monkeypatch.setattr(yahoo.time, "sleep", lambda seconds: sleeps.append(seconds))
+
+    class RateLimitedThenOk(_FakeSession):
+        calls = 0
+
+        def get(self, url, params=None, timeout=None):
+            RateLimitedThenOk.calls += 1
+            if RateLimitedThenOk.calls == 1:
+                return _FakeResponse({}, status_code=429, headers={"Retry-After": "1.5"})
+            return _FakeResponse(_payload())
+
+    monkeypatch.setattr(yahoo.requests, "Session", RateLimitedThenOk)
+
+    quote, history = yahoo._fetch_one_symbol("NVDA")
+
+    assert quote.price == 182.33
+    assert quote.error is None
+    assert sleeps == [1.5]
+    assert history == [180.0, 181.5, 182.33]
+    assert len(_FakeSession.instances) == 1
+    assert _FakeSession.instances[0].closed is True
