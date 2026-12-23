@@ -1,32 +1,70 @@
-"""Yahoo Finance client — executed via run_in_executor to avoid blocking the UI."""
+"""Stocks client — Yahoo Finance chart API (free, no key), executed via run_in_executor.
+
+Uses Yahoo Finance v8/finance/chart endpoint which returns JSON with market data.
+Symbols are fetched sequentially with a delay to respect free rate limits.
+"""
 
 import asyncio
+import time
 from datetime import datetime, timezone
 from typing import Optional
 
-import yfinance as yf
+import requests
 
 from dashboard.config import YAHOO_STOCK_SYMBOLS
 from dashboard.models import Quote
 
+_YAHOO_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/120.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+_YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+
 
 def _fetch_one_symbol(symbol: str) -> Quote:
-    """Fetch a single stock symbol synchronously (runs in executor)."""
+    """Fetch a single stock symbol from Yahoo Finance chart API."""
     try:
-        ticker = yf.Ticker(symbol)
-        info = ticker.info or {}
-        fast_info = ticker.fast_info or {}
+        session = requests.Session()
+        session.headers.update(_YAHOO_HEADERS)
 
-        price = fast_info.get("last_price") or info.get("regularMarketPrice")
-        change = fast_info.get("regular_market_change") or info.get("regularMarketChange")
-        change_percent = (
-            fast_info.get("regular_market_change_percent")
-            or info.get("regularMarketChangePercent")
-        )
+        url = _YAHOO_CHART_URL.format(symbol=symbol.upper())
+        params = {
+            "range": "1d",
+            "interval": "1m",
+            "includePrePost": "false",
+        }
+        response = session.get(url, params=params, timeout=10)
+        response.raise_for_status()
+        data = response.json()
+
+        result = data.get("chart", {}).get("result", [])
+        if not result:
+            return Quote(
+                symbol=symbol,
+                name=symbol,
+                price=None,
+                change_24h=None,
+                change_percent_24h=None,
+                updated_at=None,
+                source="yfinance",
+                error="No data in response",
+            )
+
+        meta = result[0].get("meta", {})
+        price = meta.get("regularMarketPrice")
+        change = meta.get("regularMarketChange")
+        change_percent = meta.get("regularMarketChangePercent")
+        name = meta.get("longName") or meta.get("shortName") or symbol
 
         return Quote(
             symbol=symbol,
-            name=info.get("shortName") or info.get("longName") or symbol,
+            name=name,
             price=float(price) if price is not None else None,
             change_24h=float(change) if change is not None else None,
             change_percent_24h=float(change_percent) if change_percent is not None else None,
@@ -48,11 +86,12 @@ def _fetch_one_symbol(symbol: str) -> Quote:
 
 
 async def fetch_stock_quotes(
-    delay_seconds: float = 1.0,
+    delay_seconds: float = 2.0,
 ) -> dict[str, Quote]:
     """Fetch all configured stock quotes sequentially via run_in_executor.
 
-    Each call is spaced by delay_seconds to respect Yahoo Finance limits.
+    Each symbol is fetched individually with delay_seconds between calls
+    to respect Yahoo Finance free rate limits.
     """
     loop = asyncio.get_running_loop()
     quotes: dict[str, Quote] = {}

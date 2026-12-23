@@ -34,11 +34,10 @@ Screen {
 DataTable {
     background: #0f0f0f;
     color: #e0e0e0;
-    header-background: #1a1a2e;
-    header-color: #00ff9d;
 }
 
 DataTable > .datatable--header {
+    background: #1a1a2e;
     color: #00ff9d;
     text-style: bold;
 }
