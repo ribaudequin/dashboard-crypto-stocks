@@ -16,6 +16,8 @@ from dashboard.screens import (
 )
 from dashboard.widgets import (
     PRO_COLUMN_WIDTHS,
+    PRO_EXTENDED_COLUMNS,
+    PRO_EXTENDED_MIN_WIDTH,
     PRO_FULL_COLUMNS,
     PRO_FULL_MIN_WIDTH,
     PRO_MID_MIN_WIDTH,
@@ -54,8 +56,28 @@ def test_professional_is_default_and_c_layout_cycles_three_modes():
 
 
 def test_pro_columns_shrink_with_width():
-    """Thresholds derive from base widths: 117 full, 96 mid, 80 narrow."""
-    assert (PRO_FULL_MIN_WIDTH, PRO_MID_MIN_WIDTH) == (117, 96)
+    """Thresholds derive from base widths: 136 extended, 117 full, 96 mid, 80 narrow."""
+    assert (PRO_EXTENDED_MIN_WIDTH, PRO_FULL_MIN_WIDTH, PRO_MID_MIN_WIDTH) == (
+        136,
+        117,
+        96,
+    )
+    assert PRO_EXTENDED_COLUMNS == (
+        "asset",
+        "price",
+        "percent",
+        "signal",
+        "rsi",
+        "ema",
+        "macd",
+        "vol",
+        "spark",
+        "source",
+        "updated",
+        "status",
+    )
+    assert pro_columns_for_width(PRO_EXTENDED_MIN_WIDTH) == PRO_EXTENDED_COLUMNS
+    assert pro_columns_for_width(PRO_EXTENDED_MIN_WIDTH - 1) == PRO_FULL_COLUMNS
     assert pro_columns_for_width(PRO_FULL_MIN_WIDTH) == PRO_FULL_COLUMNS
     assert pro_columns_for_width(PRO_FULL_MIN_WIDTH - 1) == pro_columns_for_width(
         PRO_MID_MIN_WIDTH
@@ -63,8 +85,34 @@ def test_pro_columns_shrink_with_width():
     mid = pro_columns_for_width(PRO_MID_MIN_WIDTH)
     assert "spark" in mid and "ema" in mid
     assert "source" not in mid and "updated" not in mid
+    assert "macd" not in mid and "vol" not in mid
     assert pro_columns_for_width(PRO_MID_MIN_WIDTH - 1) == PRO_NARROW_COLUMNS
     assert pro_columns_for_width(80) == PRO_NARROW_COLUMNS
+
+
+def test_extended_header_and_row_show_macd_and_volume():
+    """At 136+ columns, MACD histogram % and compact volume render right-aligned."""
+    quote = _quote(volume=1_200_000_000.0)
+    history = [100.0 + i for i in range(40)]
+    columns = PRO_EXTENDED_COLUMNS
+    widths = pro_column_widths(columns, 136 - 4)
+    header = build_table_header(columns, widths).plain
+    row = build_table_row("bitcoin", quote, history, columns, widths).plain
+
+    assert len(header) == len(row) == 132
+    assert "MACD" in header and "VOL" in header
+    assert "1.2B" in row
+    macd_index = columns.index("macd")
+    start = sum(widths[:macd_index]) + 2 * macd_index
+    macd_cell = row[start:start + widths[macd_index]]
+    assert macd_cell.strip().endswith("%")
+    assert macd_cell == macd_cell.rstrip()
+
+    short_row = build_table_row(
+        "bitcoin", quote, [100.0 + i for i in range(33)], columns, widths
+    ).plain
+    short_cell = short_row[start:start + widths[macd_index]]
+    assert short_cell.strip() == "—"
 
 
 def test_pro_column_widths_fill_the_available_width():
@@ -96,8 +144,8 @@ def test_pro_column_widths_extra_share_remainder():
 def test_header_and_row_share_exact_full_width():
     """Header and row fill the full content width for every breakpoint."""
     quote = _quote()
-    history = [100.0 + i for i in range(25)]
-    for screen_width in (120, 117, 104, 96, 80):
+    history = [100.0 + i for i in range(40)]
+    for screen_width in (160, 140, 136, 120, 117, 104, 96, 80):
         columns = pro_columns_for_width(screen_width)
         total = screen_width - 4
         widths = pro_column_widths(columns, total)
@@ -133,14 +181,10 @@ def test_pro_row_shows_all_fields_without_icons_or_logos():
 
 def test_value_columns_are_right_aligned_in_header_and_row():
     """Every non-asset cell ends at its column's right edge (no trailing spaces)."""
-    quote = _quote()
-    history = [100.0 + i for i in range(25)]
-    columns = pro_columns_for_width(120)
-    widths = pro_column_widths(columns, 116)
-    header = build_table_header(columns, widths).plain
-    row = build_table_row("bitcoin", quote, history, columns, widths).plain
+    quote = _quote(volume=1_200_000_000.0)
+    history = [100.0 + i for i in range(40)]
 
-    def slices(line):
+    def slices(line, widths):
         pos = 0
         cells = []
         for width in widths:
@@ -148,13 +192,20 @@ def test_value_columns_are_right_aligned_in_header_and_row():
             pos += width + 2
         return cells
 
-    for column, h_cell, r_cell in zip(columns, slices(header), slices(row)):
-        if column == "asset":
-            assert h_cell.startswith("  ASSET")
-            assert r_cell.startswith("▌ BTC Bitcoin")
-        else:
-            assert h_cell == h_cell.rstrip(), (column, h_cell)
-            assert r_cell == r_cell.rstrip(), (column, r_cell)
+    for screen_width in (120, 136, 160):
+        columns = pro_columns_for_width(screen_width)
+        widths = pro_column_widths(columns, screen_width - 4)
+        header = build_table_header(columns, widths).plain
+        row = build_table_row("bitcoin", quote, history, columns, widths).plain
+        for column, h_cell, r_cell in zip(
+            columns, slices(header, widths), slices(row, widths)
+        ):
+            if column == "asset":
+                assert h_cell.startswith("  ASSET")
+                assert r_cell.startswith("▌ BTC Bitcoin")
+            else:
+                assert h_cell == h_cell.rstrip(), (column, h_cell)
+                assert r_cell == r_cell.rstrip(), (column, r_cell)
 
 
 def test_pro_row_assets_keep_their_colour():

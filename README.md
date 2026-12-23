@@ -9,7 +9,7 @@ A visually striking terminal (TUI) dashboard showing live prices for a configura
 - **Stocks:** via Yahoo Finance, free, no API key
 - **Neon trading-floor UI:** dark theme, brand-coloured assets, 8-bit pixel-art logos (half-block characters), sparkline mini-charts, live clock and refresh countdown
 - **Three layouts, cycled with `c`:**
-  - **Professional table (default):** no icons or logos — one dense line per asset filling the full terminal width (extra space shared by columns), with a coloured bar, coloured ticker/name, right-aligned values, price, 24h %, signal, RSI, EMA gap % (EMA 9 vs EMA 21), sparkline, source, updated time and status (columns adapt to terminal width)
+  - **Professional table (default):** no icons or logos — one dense line per asset filling the full terminal width (extra space shared by columns), with a coloured bar, coloured ticker/name, right-aligned values, price, 24h %, signal, RSI, EMA gap % (EMA 9 vs EMA 21), sparkline, source, updated time and status (columns adapt to terminal width); at 136+ columns it also shows MACD histogram % and volume
   - **Compact cards:** 3 columns when wide enough (all 13 assets fit on one screen), short cards with accent bar
   - **Icon cards:** 2 columns, tall rounded cards with 8-bit pixel logos
 - **Real sparkline history:** 7 days for crypto (one batched CoinGecko `/coins/markets` call with `sparkline=true`) and 5 days for stocks (Yahoo `range=5d&interval=15m`), loaded at startup and refreshed every 60 s

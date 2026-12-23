@@ -1,28 +1,48 @@
-"""Service layer: orchestrate refresh, cache last known values, per-asset error state."""
+"""Service layer: refresh orchestration, canonical bars, SQLite history."""
 
 import asyncio
+import json
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Optional
+from datetime import datetime, timezone
+from typing import Any, Optional, Sequence
 
+from dashboard.analysis import compute_indicators
 from dashboard.api.coingecko import fetch_crypto_quotes
 from dashboard.api.yfinance import fetch_stock_quotes
 from dashboard.config import (
+    BACKOFF_BASE_SECONDS,
+    CIRCUIT_BREAKER_RESET_SECONDS,
+    CIRCUIT_BREAKER_THRESHOLD,
     COINGECKO_BASE_URL,
     HTTP_TIMEOUT_SECONDS,
     MAX_RETRIES,
-    BACKOFF_BASE_SECONDS,
-    CIRCUIT_BREAKER_THRESHOLD,
-    CIRCUIT_BREAKER_RESET_SECONDS,
     YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS,
 )
 from dashboard.models import Quote
+from dashboard.series import (
+    SOURCE_INTERVALS,
+    Bar,
+    PriceSeries,
+    merge_live_bar,
+    resample_bars,
+)
+from dashboard.storage import (
+    HISTORY_RETENTION_DAYS,
+    BarRecord,
+    HistoryStore,
+    PriceRecord,
+    open_default_store,
+    seed_marker_is_due,
+)
 from dashboard.watchlist import AssetSpec, Watchlist, default_watchlist
 
-MAX_PRICE_HISTORY = 60  # keep last 60 price samples per asset
-SEED_HISTORY_POINTS = 20  # historical points kept for the sparkline
+MAX_PRICE_HISTORY = 60  # keep last 60 canonical bars per asset in memory
 REFRESH_CYCLE_TIMEOUT_SECONDS = 120  # watchdog: abort cycle if it takes longer
+
+_NO_STORE = object()
 
 logger = logging.getLogger(__name__)
 
@@ -31,10 +51,10 @@ logger = logging.getLogger(__name__)
 class AssetState:
     """Tracks the live state of a single asset."""
 
-    quote: Quote
+    quote: Optional[Quote] = None
     last_successful_update: Optional[float] = None  # monotonic timestamp
     consecutive_failures: int = 0
-    price_history: list[float] = field(default_factory=list)
+    bars: list[Bar] = field(default_factory=list)
 
 
 @dataclass
@@ -47,18 +67,53 @@ class ServiceState:
     _cycle_in_progress: bool = False
 
 
-def _downsample(values: list[float], target: int) -> list[float]:
-    """Reduce a price series to `target` evenly spaced points (keeps endpoints)."""
-    if len(values) <= target:
-        return list(values)
-    if target <= 1:
-        return [values[-1]]
-    step = (len(values) - 1) / (target - 1)
-    return [values[round(i * step)] for i in range(target)]
+def _source_for_spec(spec: Optional[AssetSpec]) -> str:
+    if spec is not None and spec.kind == "crypto":
+        return "coingecko"
+    if spec is not None:
+        return "yfinance"
+    return "coingecko"
+
+
+def _load_bars_sync(store: HistoryStore, keys: Sequence[str]) -> dict[str, list[Bar]]:
+    return {key: store.recent_bars(key, MAX_PRICE_HISTORY) for key in keys}
+
+
+def _read_seed_due_sync(
+    store: HistoryStore, keys: Sequence[str], cycle_ts: int
+) -> dict[str, bool]:
+    return {
+        key: seed_marker_is_due(store.get_meta(f"seeded:{key}"), cycle_ts)
+        for key in keys
+    }
+
+
+def _persist_cycle_sync(
+    store: HistoryStore,
+    results: dict[str, Quote],
+    bar_records: Sequence[BarRecord],
+    price_records: Sequence[PriceRecord],
+    snapshots: dict[str, dict[str, Any]],
+    cycle_ts: int,
+    seed_markers: dict[str, dict[str, Any]],
+) -> None:
+    store.record_cycle(results, bar_records, price_records, snapshots, cycle_ts)
+    for key, marker in seed_markers.items():
+        store.set_meta(f"seeded:{key}", json.dumps(marker, sort_keys=True))
+    store.prune_if_due(cycle_ts, retention_days=HISTORY_RETENTION_DAYS)
+
+
+def _prune_sync(store: HistoryStore, now_ts: int) -> None:
+    store.prune_if_due(now_ts, retention_days=HISTORY_RETENTION_DAYS)
 
 
 class DashboardService:
-    """Orchestrates data refresh across CoinGecko and Yahoo Finance."""
+    """Orchestrates data refresh across CoinGecko and Yahoo Finance.
+
+    Owns a single-worker history executor; all SQLite access runs through
+    it. Persistence failures disable the store for the session without
+    breaking the UI.
+    """
 
     def __init__(self, watchlist: Optional[Watchlist] = None) -> None:
         self._state = ServiceState()
@@ -67,11 +122,19 @@ class DashboardService:
         self._watchlist = watchlist or default_watchlist()
         self._cycle_done = asyncio.Event()
         self._cycle_done.set()
+        self._history_store: Optional[HistoryStore] = None
+        self._history_executor: Optional[ThreadPoolExecutor] = None
+        self._persistence_error_logged = False
 
     @property
     def watchlist(self) -> Watchlist:
         """Return the active watchlist."""
         return self._watchlist
+
+    @property
+    def history_store(self) -> Optional[HistoryStore]:
+        """Return the active history store, or None when disabled."""
+        return self._history_store
 
     def _apply_spec_metadata(self, spec: Optional[AssetSpec], quote: Quote) -> Quote:
         """Copy display ticker/name from the watchlist onto a quote."""
@@ -88,10 +151,13 @@ class DashboardService:
             updated_at=quote.updated_at,
             source=quote.source,
             error=quote.error,
+            volume=quote.volume,
+            day_high=quote.day_high,
+            day_low=quote.day_low,
         )
 
     async def start(self) -> None:
-        """Initialise the HTTP client."""
+        """Initialise the HTTP client, history store and startup bars."""
         from dashboard.api.client import HttpClient
 
         self._http_client = HttpClient(
@@ -104,10 +170,104 @@ class DashboardService:
         )
         await self._http_client.__aenter__()
 
+        if self._history_executor is None:
+            self._history_executor = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="history-store"
+            )
+        if self._history_store is None:
+            loop = asyncio.get_running_loop()
+            try:
+                store = await loop.run_in_executor(
+                    self._history_executor, open_default_store
+                )
+            except Exception as exc:  # noqa: BLE001 - persistence is optional
+                store = None
+                self._persistence_error_logged = True
+                logger.error("History persistence disabled for this session: %s", exc)
+            self._history_store = store
+            if store is None:
+                self._persistence_error_logged = True
+            else:
+                await self._load_startup_bars()
+                await self._run_db(_prune_sync, int(time.time()))
+
     async def stop(self) -> None:
-        """Close the HTTP client."""
+        """Close the HTTP client, history connection and executor."""
         if self._http_client is not None:
             await self._http_client.__aexit__(None, None, None)
+            self._http_client = None
+
+        store = self._history_store
+        executor = self._history_executor
+        if executor is not None:
+            if store is not None:
+                loop = asyncio.get_running_loop()
+                try:
+                    await loop.run_in_executor(executor, store.close)
+                except Exception as exc:  # noqa: BLE001 - always close executor
+                    logger.warning("Failed to close history store: %s", exc)
+            executor.shutdown(wait=True)
+        elif store is not None:
+            try:
+                store.close()
+            except Exception as exc:  # noqa: BLE001 - executor is already gone
+                logger.warning("Failed to close history store: %s", exc)
+        self._history_executor = None
+        self._history_store = None
+
+    def _disable_history(self, exc: Exception) -> None:
+        if not self._persistence_error_logged:
+            logger.error("History persistence disabled after error: %s", exc)
+            self._persistence_error_logged = True
+        store = self._history_store
+        self._history_store = None
+        if store is not None:
+            try:
+                store.close()
+            except Exception:  # noqa: BLE001 - best-effort cleanup
+                pass
+
+    async def _run_db(self, fn, *args):
+        store = self._history_store
+        executor = self._history_executor
+        if store is None or executor is None:
+            return _NO_STORE
+        loop = asyncio.get_running_loop()
+        try:
+            return await loop.run_in_executor(executor, lambda: fn(store, *args))
+        except Exception as exc:  # noqa: BLE001 - persistence must not break UI
+            self._disable_history(exc)
+            return _NO_STORE
+
+    async def _load_startup_bars(self, keys: Optional[Sequence[str]] = None) -> None:
+        if self._history_store is None:
+            return
+        if keys is None:
+            keys = [spec.key for spec in self._watchlist.all_specs()]
+        keys = list(keys)
+        if not keys:
+            return
+        loaded = await self._run_db(_load_bars_sync, keys)
+        if loaded is _NO_STORE:
+            return
+        for key, bars in loaded.items():
+            if not bars:
+                continue
+            existing = self._state.assets.get(key)
+            if existing is None:
+                self._state.assets[key] = AssetState(quote=None, bars=list(bars))
+            else:
+                existing.bars = list(bars)
+
+    async def _seed_due_map(self, keys: Sequence[str], cycle_ts: int) -> dict[str, bool]:
+        if not keys:
+            return {}
+        if self._history_store is None:
+            return {key: True for key in keys}
+        result = await self._run_db(_read_seed_due_sync, list(keys), cycle_ts)
+        if result is _NO_STORE:
+            return {key: True for key in keys}
+        return result
 
     async def refresh_all(self) -> None:
         """Run one full refresh cycle: crypto (batched) then stocks (sequential).
@@ -124,38 +284,8 @@ class DashboardService:
             self._cycle_done.clear()
 
         try:
-            # Watchdog: abort if cycle takes too long
             async with asyncio.timeout(REFRESH_CYCLE_TIMEOUT_SECONDS):
-                watchlist = self._watchlist
-                specs_by_key = {spec.key: spec for spec in watchlist.all_specs()}
-
-                # Crypto — single batched call with 7-day sparkline history
-                if watchlist.crypto:
-                    logger.info("Fetching crypto quotes")
-                    crypto_quotes, crypto_history = await fetch_crypto_quotes(
-                        self._http_client,
-                        ids=[spec.key for spec in watchlist.crypto],
-                    )
-                    for crypto_id, quote in crypto_quotes.items():
-                        self._update_asset(
-                            crypto_id,
-                            self._apply_spec_metadata(specs_by_key.get(crypto_id), quote),
-                            history=crypto_history.get(crypto_id),
-                        )
-
-                # Stocks — sequential via run_in_executor inside fetch_stock_quotes
-                if watchlist.stocks:
-                    logger.info("Fetching stock quotes")
-                    stock_quotes, stock_history = await fetch_stock_quotes(
-                        symbols=[spec.key for spec in watchlist.stocks],
-                        delay_seconds=YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS,
-                    )
-                    for symbol, quote in stock_quotes.items():
-                        self._update_asset(
-                            symbol,
-                            self._apply_spec_metadata(specs_by_key.get(symbol), quote),
-                            history=stock_history.get(symbol),
-                        )
+                await self._run_cycle()
         except asyncio.TimeoutError:
             logger.error("Refresh cycle timed out after %ds", REFRESH_CYCLE_TIMEOUT_SECONDS)
         except Exception as exc:  # noqa: BLE001
@@ -166,13 +296,146 @@ class DashboardService:
                 self._state._last_cycle_end = time.monotonic()
                 self._cycle_done.set()
 
-    async def set_watchlist(self, watchlist: Watchlist) -> None:
-        """Swap the watchlist after any in-flight cycle, prune removed assets, refresh.
+    async def _run_cycle(self) -> None:
+        watchlist = self._watchlist
+        specs_by_key = {spec.key: spec for spec in watchlist.all_specs()}
+        cycle_now = datetime.now(timezone.utc)
+        cycle_ts = int(cycle_now.timestamp())
 
-        DB history is owned by Phase 3; here only in-memory state for removed
-        keys is dropped. Kept assets receive the new display metadata and all
-        active assets are refreshed immediately.
+        crypto_keys = [spec.key for spec in watchlist.crypto]
+        stock_keys = [spec.key for spec in watchlist.stocks]
+        crypto_due = await self._seed_due_map(crypto_keys, cycle_ts)
+        stock_due = await self._seed_due_map(stock_keys, cycle_ts)
+        due_by_key = {**crypto_due, **stock_due}
+
+        results: dict[str, Quote] = {}
+        histories: dict[str, PriceSeries] = {}
+
+        if watchlist.crypto:
+            need_history = any(crypto_due.get(key, True) for key in crypto_keys)
+            logger.info("Fetching crypto quotes")
+            crypto_quotes, crypto_history = await fetch_crypto_quotes(
+                self._http_client,
+                ids=crypto_keys,
+                include_history=need_history,
+                now=cycle_now,
+            )
+            for crypto_id, quote in crypto_quotes.items():
+                results[crypto_id] = self._apply_spec_metadata(
+                    specs_by_key.get(crypto_id), quote
+                )
+                series = crypto_history.get(crypto_id) if need_history else None
+                if series is not None and due_by_key.get(crypto_id, True):
+                    histories[crypto_id] = series
+
+        if watchlist.stocks:
+            need_history = any(stock_due.get(key, True) for key in stock_keys)
+            logger.info("Fetching stock quotes")
+            stock_quotes, stock_history = await fetch_stock_quotes(
+                symbols=stock_keys,
+                delay_seconds=YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS,
+                include_history=need_history,
+            )
+            for symbol, quote in stock_quotes.items():
+                results[symbol] = self._apply_spec_metadata(
+                    specs_by_key.get(symbol), quote
+                )
+                series = stock_history.get(symbol) if need_history else None
+                if series is not None and due_by_key.get(symbol, True):
+                    histories[symbol] = series
+
+        bar_records: list[BarRecord] = []
+        prices: list[PriceRecord] = []
+        seed_markers: dict[str, dict[str, Any]] = {}
+
+        for spec in watchlist.all_specs():
+            key = spec.key
+            quote = results.get(key)
+            if quote is None:
+                continue
+            source = _source_for_spec(spec)
+            series = histories.get(key)
+            db_bars = self._update_asset(
+                key,
+                quote,
+                series,
+                source=source,
+                now_ts=cycle_ts,
+            )
+            if db_bars:
+                interval = (
+                    series.interval_seconds
+                    if series is not None
+                    else SOURCE_INTERVALS[source]
+                )
+                bar_records.extend(
+                    BarRecord(key, source, interval, bar) for bar in db_bars
+                )
+            if quote.is_live and quote.price is not None:
+                prices.append(
+                    PriceRecord(
+                        asset=key,
+                        source=source,
+                        ts=cycle_ts,
+                        kind="live",
+                        price=quote.price,
+                        synthetic_ts=False,
+                    )
+                )
+            if series is not None and series.points:
+                for point in series.points:
+                    prices.append(
+                        PriceRecord(
+                            asset=key,
+                            source=source,
+                            ts=point.ts,
+                            kind="seed",
+                            price=point.price,
+                            synthetic_ts=point.synthetic_ts,
+                        )
+                    )
+                seed_markers[key] = {
+                    "ts": cycle_ts,
+                    "source": source,
+                    "interval_seconds": series.interval_seconds,
+                    "synthetic_ts": bool(series.synthetic_ts),
+                }
+
+        snapshots: dict[str, dict[str, Any]] = {}
+        for spec in watchlist.all_specs():
+            state = self._state.assets.get(spec.key)
+            if state is None:
+                continue
+            indicators = compute_indicators(state.bars)
+            signal = indicators.signal
+            quote = state.quote
+            snapshots[spec.key] = {
+                "ts": cycle_ts,
+                "signal": signal.label if signal is not None else None,
+                "score": signal.score if signal is not None else None,
+                "close": quote.price if quote is not None else None,
+                "rsi": indicators.rsi,
+                "ema_gap": indicators.ema_gap,
+            }
+
+        if self._history_store is not None:
+            await self._run_db(
+                _persist_cycle_sync,
+                results,
+                bar_records,
+                prices,
+                snapshots,
+                cycle_ts,
+                seed_markers,
+            )
+
+    async def set_watchlist(self, watchlist: Watchlist) -> None:
+        """Swap the watchlist after any in-flight cycle, prune removed in-memory state.
+
+        DB history for removed assets is archived (never deleted). Newly
+        active assets with stored bars load them before the refresh.
         """
+        missing_bars: list[str] = []
         while True:
             async with self._lock:
                 if not self._state._cycle_in_progress:
@@ -184,68 +447,126 @@ class DashboardService:
                         if key in specs_by_key
                     }
                     for key, state in self._state.assets.items():
-                        state.quote = self._apply_spec_metadata(
-                            specs_by_key[key], state.quote
-                        )
+                        if state.quote is not None:
+                            state.quote = self._apply_spec_metadata(
+                                specs_by_key[key], state.quote
+                            )
+                    missing_bars = [
+                        spec.key
+                        for spec in watchlist.all_specs()
+                        if spec.key not in self._state.assets
+                        or not self._state.assets[spec.key].bars
+                    ]
                     break
                 done = self._cycle_done
             await done.wait()
+        await self._load_startup_bars(missing_bars)
         await self.refresh_all()
 
     def _update_asset(
         self,
         key: str,
         quote: Quote,
-        history: Optional[list[float]] = None,
-    ) -> None:
+        history: Optional[PriceSeries] = None,
+        *,
+        source: Optional[str] = None,
+        now_ts: Optional[int] = None,
+    ) -> list[Bar]:
         """Update or create asset state, keeping last known value on failure.
 
-        When `history` is provided (7-day crypto / 5-day stock series), it is
-        downsampled and used as the sparkline base, with the live price appended.
+        Live prices merge into the current canonical bar bucket. Seed history
+        is resampled and merged by bucket; the live bucket wins. Returns the
+        bar rows that should be persisted for this update.
         """
         existing = self._state.assets.get(key)
-        now = time.monotonic()
-
-        if quote.is_live:
-            if history:
-                price_history = _downsample(history, SEED_HISTORY_POINTS)
-                if quote.price is not None:
-                    price_history.append(quote.price)
+        now_mono = time.monotonic()
+        if now_ts is None:
+            now_ts = int(datetime.now(timezone.utc).timestamp())
+        if source is None:
+            spec = next(
+                (item for item in self._watchlist.all_specs() if item.key == key),
+                None,
+            )
+            if spec is not None:
+                source = _source_for_spec(spec)
+            elif quote.source in SOURCE_INTERVALS:
+                source = quote.source
             else:
-                price_history = existing.price_history if existing else []
-                if quote.price is not None:
-                    price_history.append(quote.price)
-            if len(price_history) > MAX_PRICE_HISTORY:
-                price_history = price_history[-MAX_PRICE_HISTORY:]
+                source = "coingecko"
+        interval = SOURCE_INTERVALS.get(source, SOURCE_INTERVALS["coingecko"])
+
+        if quote.is_live and quote.price is not None:
+            bars = list(existing.bars) if existing is not None else []
+            seed_bars: list[Bar] = []
+            if history is not None and history.points:
+                interval = history.interval_seconds or interval
+                seed_bars = resample_bars(history.points, interval)
+                current_bucket = now_ts - (now_ts % interval)
+                merged_by_ts = {bar.ts: bar for bar in bars}
+                for bar in seed_bars:
+                    if bar.ts == current_bucket and bar.ts in merged_by_ts:
+                        continue
+                    merged_by_ts[bar.ts] = bar
+                bars = sorted(merged_by_ts.values(), key=lambda bar: bar.ts)
+
+            merged_bars = merge_live_bar(bars, quote.price, now_ts, interval)
+            live_bucket = now_ts - (now_ts % interval)
+            current_live_bar = next(
+                bar for bar in merged_bars if bar.ts == live_bucket
+            )
+            bars = merged_bars[-MAX_PRICE_HISTORY:]
+
+            if seed_bars:
+                db_bars = merge_live_bar(
+                    seed_bars, quote.price, now_ts, interval
+                )
+            else:
+                db_bars = [current_live_bar]
+
             self._state.assets[key] = AssetState(
                 quote=quote,
-                last_successful_update=now,
+                last_successful_update=now_mono,
                 consecutive_failures=0,
-                price_history=price_history,
+                bars=bars,
             )
             logger.debug("Updated %s: price=%s", key, quote.price)
+            return db_bars
+
+        # Failure: keep last known price if we have one, but record error state.
+        if existing is not None and existing.quote is not None:
+            existing.quote = Quote(
+                symbol=existing.quote.symbol,
+                name=existing.quote.name,
+                price=existing.quote.price,
+                change_24h=existing.quote.change_24h,
+                change_percent_24h=existing.quote.change_percent_24h,
+                updated_at=existing.quote.updated_at,
+                source=existing.quote.source,
+                error=quote.error,
+                volume=existing.quote.volume,
+                day_high=existing.quote.day_high,
+                day_low=existing.quote.day_low,
+            )
+            existing.consecutive_failures += 1
+            logger.warning(
+                "Asset %s failed: %s (consecutive failures: %d)",
+                key,
+                quote.error,
+                existing.consecutive_failures,
+            )
+        elif existing is not None:
+            existing.quote = quote
+            existing.consecutive_failures += 1
+            logger.warning("Asset %s failed: %s", key, quote.error)
         else:
-            # Failure: keep last known price if we have one, but record error state
-            if existing is not None:
-                existing.quote = Quote(
-                    symbol=existing.quote.symbol,
-                    name=existing.quote.name,
-                    price=existing.quote.price,
-                    change_24h=existing.quote.change_24h,
-                    change_percent_24h=existing.quote.change_percent_24h,
-                    updated_at=existing.quote.updated_at,
-                    source=existing.quote.source,
-                    error=quote.error,
-                )
-                existing.consecutive_failures += 1
-                logger.warning("Asset %s failed: %s (consecutive failures: %d)", key, quote.error, existing.consecutive_failures)
-            else:
-                self._state.assets[key] = AssetState(
-                    quote=quote,
-                    last_successful_update=None,
-                    consecutive_failures=1,
-                )
-                logger.warning("Asset %s failed on first attempt: %s", key, quote.error)
+            self._state.assets[key] = AssetState(
+                quote=quote,
+                last_successful_update=None,
+                consecutive_failures=1,
+                bars=[],
+            )
+            logger.warning("Asset %s failed on first attempt: %s", key, quote.error)
+        return []
 
     def get_quote(self, key: str) -> Optional[Quote]:
         """Return the current quote for an asset (last known value on failure)."""
@@ -253,18 +574,40 @@ class DashboardService:
         return asset.quote if asset else None
 
     def all_quotes(self) -> dict[str, Quote]:
-        """Return all current quotes."""
-        return {key: asset.quote for key, asset in self._state.assets.items()}
+        """Return all current non-placeholder quotes."""
+        return {
+            key: asset.quote
+            for key, asset in self._state.assets.items()
+            if asset.quote is not None
+        }
 
-    def get_price_history(self, key: str, n: Optional[int] = None) -> list[float]:
-        """Return a copy of the price history for an asset, optionally limited to n samples."""
+    def get_bars(self, key: str, n: Optional[int] = None) -> list[Bar]:
+        """Return a copy of the canonical bars for an asset, optionally last n."""
         asset = self._state.assets.get(key)
         if asset is None:
             return []
-        history = list(asset.price_history)  # return a copy, not the internal list
+        bars = list(asset.bars)
         if n is not None:
-            history = history[-n:]
-        return history
+            bars = bars[-n:] if n > 0 else []
+        return bars
+
+    def get_price_history(self, key: str, n: Optional[int] = None) -> list[float]:
+        """Return bar closes for an asset, optionally limited to the last n."""
+        return [bar.close for bar in self.get_bars(key, n)]
+
+    def get_detail_data(self, key: str) -> dict[str, Any]:
+        """Expose spec, quote, canonical bars and shared indicators for one asset."""
+        spec = next(
+            (item for item in self._watchlist.all_specs() if item.key == key),
+            None,
+        )
+        bars = self.get_bars(key)
+        return {
+            "spec": spec,
+            "quote": self.get_quote(key),
+            "bars": bars,
+            "indicators": compute_indicators(bars),
+        }
 
     def is_cycle_in_progress(self) -> bool:
         """Whether a refresh cycle is currently running."""

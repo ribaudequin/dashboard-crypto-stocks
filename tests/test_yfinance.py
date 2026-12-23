@@ -7,6 +7,7 @@ import pytest
 import requests
 
 from dashboard.api import yfinance as yahoo
+from dashboard.series import PriceSeries
 
 
 def _payload():
@@ -18,17 +19,29 @@ def _payload():
                         "regularMarketPrice": 182.33,
                         "regularMarketChange": 1.12,
                         "regularMarketChangePercent": 0.62,
+                        "regularMarketVolume": 12_345_678,
+                        "regularMarketDayHigh": 183.5,
+                        "regularMarketDayLow": 179.5,
                         "longName": "NVIDIA Corporation",
                     },
+                    "timestamp": [1000, 1060, 1120, 1180],
                     "indicators": {
                         "quote": [
-                            {"close": [180.0, None, 181.5, 182.33]}
+                            {
+                                "close": [180.0, None, 181.5, 182.33],
+                                "high": [181.0, None, 182.0, 183.0],
+                                "low": [179.0, None, 180.5, 181.5],
+                            }
                         ]
                     },
                 }
             ]
         }
     }
+
+
+def _prices(series: PriceSeries) -> list[float]:
+    return [point.price for point in series.points]
 
 
 class _FakeResponse:
@@ -71,7 +84,7 @@ def _reset_sessions(monkeypatch):
 
 
 def test_fetch_one_symbol_requests_5d_and_parses_history(monkeypatch):
-    """Yahoo request uses range=5d&interval=15m and parses close prices."""
+    """Yahoo request uses range=5d&interval=15m and parses timestamp/OHLC arrays."""
     monkeypatch.setattr(yahoo.requests, "Session", _FakeSession)
 
     quote, history = yahoo._fetch_one_symbol("NVDA")
@@ -80,8 +93,20 @@ def test_fetch_one_symbol_requests_5d_and_parses_history(monkeypatch):
     assert _FakeSession.last_params["interval"] == "15m"
     assert quote.price == 182.33
     assert quote.change_percent_24h == 0.62
+    assert quote.volume == 12_345_678.0
+    assert quote.day_high == 183.5
+    assert quote.day_low == 179.5
     assert quote.error is None
-    assert history == [180.0, 181.5, 182.33]
+
+    assert isinstance(history, PriceSeries)
+    assert history.interval_seconds == 900
+    assert history.synthetic_ts is False
+    # index 1 has close=None and is filtered without shifting timestamps/OHLC
+    assert _prices(history) == [180.0, 181.5, 182.33]
+    assert [point.ts for point in history.points] == [1000, 1120, 1180]
+    assert [point.high for point in history.points] == [181.0, 182.0, 183.0]
+    assert [point.low for point in history.points] == [179.0, 180.5, 181.5]
+    assert all(point.synthetic_ts is False for point in history.points)
     assert len(_FakeSession.instances) == 1
     assert _FakeSession.instances[0].closed is True
 
@@ -98,7 +123,7 @@ def test_fetch_one_symbol_closes_session_on_empty_result(monkeypatch):
     quote, history = yahoo._fetch_one_symbol("NVDA")
     assert quote.price is None
     assert quote.error
-    assert history == []
+    assert history.points == []
     assert len(_FakeSession.instances) == 1
     assert _FakeSession.instances[0].closed is True
 
@@ -115,7 +140,7 @@ def test_fetch_one_symbol_network_error_is_caught_and_session_closed(monkeypatch
     quote, history = yahoo._fetch_one_symbol("NVDA")
     assert quote.price is None
     assert "Request error" in (quote.error or "")
-    assert history == []
+    assert history.points == []
     assert len(_FakeSession.instances) == 1
     assert _FakeSession.instances[0].closed is True
 
@@ -140,7 +165,8 @@ async def test_fetch_stock_quotes_continues_after_one_symbol_failure(monkeypatch
     assert quotes["AMD"].price is None
     assert quotes["AMD"].error
     assert quotes["NVDA"].price == 182.33
-    assert histories == {"NVDA": [180.0, 181.5, 182.33]}
+    assert set(histories) == {"NVDA"}
+    assert _prices(histories["NVDA"]) == [180.0, 181.5, 182.33]
     # one session per symbol, all closed
     assert len(_FakeSession.instances) == 2
     assert all(s.closed for s in _FakeSession.instances)
@@ -190,7 +216,7 @@ def test_fetch_one_symbol_honours_retry_after_on_429(monkeypatch):
     assert quote.price == 182.33
     assert quote.error is None
     assert sleeps == [1.5]
-    assert history == [180.0, 181.5, 182.33]
+    assert _prices(history) == [180.0, 181.5, 182.33]
     assert len(_FakeSession.instances) == 1
     assert _FakeSession.instances[0].closed is True
 
@@ -218,7 +244,7 @@ def test_fetch_one_symbol_falls_back_for_garbage_retry_after(monkeypatch):
     assert quote.price == 182.33
     assert quote.error is None
     assert sleeps == [2.0]
-    assert history == [180.0, 181.5, 182.33]
+    assert _prices(history) == [180.0, 181.5, 182.33]
 
 
 def test_fetch_one_symbol_rejects_non_finite_price(monkeypatch):
@@ -236,7 +262,7 @@ def test_fetch_one_symbol_rejects_non_finite_price(monkeypatch):
 
     assert quote.price is None
     assert quote.error == "invalid price"
-    assert history == []
+    assert history.points == []
 
 
 def test_fetch_one_symbol_rejects_non_finite_change(monkeypatch):
@@ -256,13 +282,15 @@ def test_fetch_one_symbol_rejects_non_finite_change(monkeypatch):
 
     assert quote.price is None
     assert quote.error == "invalid change"
-    assert history == []
+    assert history.points == []
 
 
 def test_fetch_one_symbol_drops_non_finite_history(monkeypatch):
-    """Non-finite closes are removed from the returned history list."""
+    """Non-finite closes are removed with index parity for timestamps/high/low."""
     payload = _payload()
-    payload["chart"]["result"][0]["indicators"]["quote"][0]["close"] = [
+    result = payload["chart"]["result"][0]
+    result["timestamp"] = [1000, 1060, 1120, 1180, 1240, 1300]
+    result["indicators"]["quote"][0]["close"] = [
         180.0,
         float("nan"),
         float("inf"),
@@ -270,6 +298,8 @@ def test_fetch_one_symbol_drops_non_finite_history(monkeypatch):
         None,
         182.0,
     ]
+    result["indicators"]["quote"][0]["high"] = [181.0, 1.0, 2.0, 3.0, 4.0, 183.0]
+    result["indicators"]["quote"][0]["low"] = [179.0, 1.0, 2.0, 3.0, 4.0, 181.0]
 
     class BadHistorySession(_FakeSession):
         def get(self, url, params=None, timeout=None):
@@ -281,7 +311,52 @@ def test_fetch_one_symbol_drops_non_finite_history(monkeypatch):
 
     assert quote.price == 182.33
     assert quote.error is None
-    assert history == [180.0, 182.0]
+    assert _prices(history) == [180.0, 182.0]
+    assert [point.ts for point in history.points] == [1000, 1300]
+    assert [point.high for point in history.points] == [181.0, 183.0]
+    assert [point.low for point in history.points] == [179.0, 181.0]
+
+
+def test_fetch_one_symbol_missing_day_metrics_returns_none(monkeypatch):
+    """Missing Yahoo volume/day high/day low fall back to None."""
+    payload = _payload()
+    meta = payload["chart"]["result"][0]["meta"]
+    del meta["regularMarketVolume"]
+    del meta["regularMarketDayHigh"]
+    del meta["regularMarketDayLow"]
+
+    class MissingMetricsSession(_FakeSession):
+        def get(self, url, params=None, timeout=None):
+            return _FakeResponse(payload)
+
+    monkeypatch.setattr(yahoo.requests, "Session", MissingMetricsSession)
+
+    quote, _ = yahoo._fetch_one_symbol("NVDA")
+
+    assert quote.price == 182.33
+    assert quote.volume is None
+    assert quote.day_high is None
+    assert quote.day_low is None
+
+
+def test_fetch_one_symbol_missing_high_low_keeps_points_close_only(monkeypatch):
+    """Missing high/low arrays still parse closes with None range."""
+    payload = _payload()
+    quote_block = payload["chart"]["result"][0]["indicators"]["quote"][0]
+    del quote_block["high"]
+    del quote_block["low"]
+
+    class NoRangeSession(_FakeSession):
+        def get(self, url, params=None, timeout=None):
+            return _FakeResponse(payload)
+
+    monkeypatch.setattr(yahoo.requests, "Session", NoRangeSession)
+
+    _, history = yahoo._fetch_one_symbol("NVDA")
+
+    assert _prices(history) == [180.0, 181.5, 182.33]
+    assert [point.high for point in history.points] == [None, None, None]
+    assert [point.low for point in history.points] == [None, None, None]
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,595 @@
+"""SQLite history storage with a locked single connection."""
+
+import json
+import logging
+import math
+import sqlite3
+import tempfile
+import threading
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Mapping, Optional, Sequence
+
+from dashboard.config import APP_DIR_NAME, default_history_path
+from dashboard.series import SOURCE_INTERVALS, Bar
+
+logger = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 1
+HISTORY_RETENTION_DAYS = 30
+PRUNE_INTERVAL_SECONDS = 24 * 3600
+SEED_REFRESH_INTERVAL_SECONDS = 3600
+
+_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS prices (
+    asset TEXT NOT NULL,
+    source TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('seed','live')),
+    price REAL NOT NULL,
+    synthetic_ts INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (asset, source, ts)
+);
+CREATE TABLE IF NOT EXISTS bars (
+    asset TEXT NOT NULL,
+    source TEXT NOT NULL,
+    interval_seconds INTEGER NOT NULL,
+    ts INTEGER NOT NULL,
+    close REAL NOT NULL,
+    high REAL,
+    low REAL,
+    has_ohlc INTEGER NOT NULL DEFAULT 0,
+    synthetic_ts INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (asset, interval_seconds, ts)
+);
+CREATE TABLE IF NOT EXISTS snapshots (
+    asset TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    signal TEXT,
+    score INTEGER,
+    close REAL,
+    rsi REAL,
+    ema_gap REAL,
+    PRIMARY KEY (asset, ts)
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_prices_asset_ts ON prices(asset, ts);
+CREATE INDEX IF NOT EXISTS idx_bars_asset_ts ON bars(asset, ts);
+"""
+
+
+@dataclass(frozen=True)
+class PriceRecord:
+    """One row in the prices table (seed or live)."""
+
+    asset: str
+    source: str
+    ts: int
+    kind: str
+    price: float
+    synthetic_ts: bool = False
+
+
+@dataclass(frozen=True)
+class BarRecord:
+    """One canonical bar tagged with its asset/source/interval for storage."""
+
+    asset: str
+    source: str
+    interval_seconds: int
+    bar: Bar
+
+
+@dataclass(frozen=True)
+class SnapshotRecord:
+    """Indicator snapshot persisted once per cycle."""
+
+    asset: str
+    ts: int
+    signal: Optional[str] = None
+    score: Optional[int] = None
+    close: Optional[float] = None
+    rsi: Optional[float] = None
+    ema_gap: Optional[float] = None
+
+
+def _epoch_seconds(value: int | float | datetime) -> int:
+    if isinstance(value, datetime):
+        return int(value.timestamp())
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError("timestamp must be an int, float or datetime")
+    if not math.isfinite(float(value)):
+        raise ValueError("timestamp must be finite")
+    return int(value)
+
+
+class HistoryStore:
+    """Owns one SQLite connection; every public method uses a thread lock."""
+
+    def __init__(self, path: Optional[Path | str] = None) -> None:
+        self.path = Path(path) if path is not None else default_history_path()
+        self._lock = threading.Lock()
+        self._conn: Optional[sqlite3.Connection] = None
+
+    def open(self) -> None:
+        """Create parent directories, open the DB, apply pragmas and schema."""
+        with self._lock:
+            if self._conn is not None:
+                return
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(self.path), check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute("PRAGMA busy_timeout=5000")
+                conn.executescript(_SCHEMA_SQL)
+                row = conn.execute(
+                    "SELECT value FROM meta WHERE key = 'schema_version'"
+                ).fetchone()
+                if row is None:
+                    conn.execute(
+                        "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
+                        (str(SCHEMA_VERSION),),
+                    )
+                conn.commit()
+            except Exception:
+                conn.close()
+                raise
+            self._conn = conn
+
+    def close(self) -> None:
+        """Close the connection idempotently."""
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
+
+    def _connection(self) -> sqlite3.Connection:
+        if self._conn is None:
+            raise RuntimeError("HistoryStore is not open")
+        return self._conn
+
+    @staticmethod
+    def _upsert_prices_locked(
+        conn: sqlite3.Connection, prices: Sequence[PriceRecord]
+    ) -> None:
+        for record in prices:
+            conn.execute(
+                """
+                INSERT INTO prices(asset, source, ts, kind, price, synthetic_ts)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(asset, source, ts) DO UPDATE SET
+                    price = excluded.price,
+                    kind = excluded.kind,
+                    synthetic_ts = excluded.synthetic_ts
+                WHERE excluded.kind = 'live' OR prices.kind = 'seed'
+                """,
+                (
+                    record.asset,
+                    record.source,
+                    int(record.ts),
+                    record.kind,
+                    float(record.price),
+                    int(record.synthetic_ts),
+                ),
+            )
+
+    @staticmethod
+    def _upsert_bars_locked(
+        conn: sqlite3.Connection,
+        asset: str,
+        source: str,
+        interval_seconds: int,
+        bars: Sequence[Bar],
+    ) -> None:
+        for bar in bars:
+            conn.execute(
+                """
+                INSERT INTO bars(
+                    asset, source, interval_seconds, ts, close,
+                    high, low, has_ohlc, synthetic_ts
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(asset, interval_seconds, ts) DO UPDATE SET
+                    close = excluded.close,
+                    high = excluded.high,
+                    low = excluded.low,
+                    has_ohlc = excluded.has_ohlc,
+                    synthetic_ts = excluded.synthetic_ts
+                """,
+                (
+                    asset,
+                    source,
+                    int(interval_seconds),
+                    int(bar.ts),
+                    float(bar.close),
+                    bar.high,
+                    bar.low,
+                    int(bar.has_ohlc),
+                    int(bar.synthetic_ts),
+                ),
+            )
+
+    @staticmethod
+    def _upsert_snapshots_locked(
+        conn: sqlite3.Connection, snapshots: Sequence[SnapshotRecord]
+    ) -> None:
+        for snapshot in snapshots:
+            conn.execute(
+                """
+                INSERT INTO snapshots(asset, ts, signal, score, close, rsi, ema_gap)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(asset, ts) DO UPDATE SET
+                    signal = excluded.signal,
+                    score = excluded.score,
+                    close = excluded.close,
+                    rsi = excluded.rsi,
+                    ema_gap = excluded.ema_gap
+                """,
+                (
+                    snapshot.asset,
+                    int(snapshot.ts),
+                    snapshot.signal,
+                    snapshot.score,
+                    snapshot.close,
+                    snapshot.rsi,
+                    snapshot.ema_gap,
+                ),
+            )
+
+    def upsert_prices(self, prices: Sequence[PriceRecord]) -> None:
+        """Upsert price rows; live always wins over seed."""
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                self._upsert_prices_locked(conn, prices)
+
+    def upsert_bars(
+        self,
+        asset: str,
+        bars: Sequence[Bar],
+        source: str = "coingecko",
+        interval_seconds: Optional[int] = None,
+    ) -> None:
+        """Upsert canonical bar rows for one asset."""
+        interval = (
+            int(interval_seconds)
+            if interval_seconds is not None
+            else SOURCE_INTERVALS.get(source, SOURCE_INTERVALS["coingecko"])
+        )
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                self._upsert_bars_locked(conn, asset, source, interval, bars)
+
+    def upsert_snapshots(self, snapshots: Sequence[SnapshotRecord]) -> None:
+        """Upsert indicator snapshots by (asset, ts), last writer wins."""
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                self._upsert_snapshots_locked(conn, snapshots)
+
+    def record_cycle(
+        self,
+        results: Mapping[str, Any],
+        bars: Sequence[BarRecord] | Mapping[str, Sequence[Bar]],
+        prices: Sequence[PriceRecord],
+        snapshots: Sequence[SnapshotRecord] | Mapping[str, Mapping[str, Any]],
+        now: int | float | datetime,
+        *,
+        alerts: Sequence[Any] = (),
+        alert_states: Sequence[Any] = (),
+    ) -> None:
+        """Persist one cycle's prices, bars and snapshots in one transaction.
+
+        `bars` may be explicit BarRecord rows or an asset mapping (source is
+        inferred from results when possible). `snapshots` may be explicit
+        SnapshotRecord rows or an asset mapping (ts defaults to `now`, close
+        defaults to the result quote price). alerts/alert_states are accepted
+        for the Phase 5 contract and ignored in schema version 1.
+        """
+        cycle_ts = _epoch_seconds(now)
+        del alerts, alert_states  # Reserved for the Phase 5 migration.
+
+        bar_records: list[BarRecord] = []
+        if isinstance(bars, Mapping):
+            for asset, asset_bars in bars.items():
+                quote = results.get(asset)
+                source = getattr(quote, "source", None)
+                if source not in SOURCE_INTERVALS:
+                    source = "coingecko"
+                bar_records.extend(
+                    BarRecord(asset, source, SOURCE_INTERVALS[source], bar)
+                    for bar in asset_bars
+                )
+        else:
+            bar_records = list(bars)
+
+        snapshot_records: list[SnapshotRecord] = []
+        if isinstance(snapshots, Mapping):
+            for asset, data in snapshots.items():
+                close = data.get("close")
+                if close is None:
+                    quote = results.get(asset)
+                    close = getattr(quote, "price", None)
+                snapshot_records.append(
+                    SnapshotRecord(
+                        asset=asset,
+                        ts=int(data.get("ts", cycle_ts)),
+                        signal=data.get("signal"),
+                        score=data.get("score"),
+                        close=close,
+                        rsi=data.get("rsi"),
+                        ema_gap=data.get("ema_gap"),
+                    )
+                )
+        else:
+            snapshot_records = list(snapshots)
+
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                for record in bar_records:
+                    self._upsert_bars_locked(
+                        conn,
+                        record.asset,
+                        record.source,
+                        record.interval_seconds,
+                        [record.bar],
+                    )
+                self._upsert_prices_locked(conn, prices)
+                self._upsert_snapshots_locked(conn, snapshot_records)
+
+    def latest_snapshot_before(
+        self, asset: str, ts: int
+    ) -> Optional[SnapshotRecord]:
+        """Return the most recent snapshot strictly before `ts`, or None."""
+        with self._lock:
+            conn = self._connection()
+            row = conn.execute(
+                """
+                SELECT asset, ts, signal, score, close, rsi, ema_gap
+                FROM snapshots
+                WHERE asset = ? AND ts < ?
+                ORDER BY ts DESC
+                LIMIT 1
+                """,
+                (asset, int(ts)),
+            ).fetchone()
+        if row is None:
+            return None
+        return SnapshotRecord(
+            asset=row["asset"],
+            ts=row["ts"],
+            signal=row["signal"],
+            score=row["score"],
+            close=row["close"],
+            rsi=row["rsi"],
+            ema_gap=row["ema_gap"],
+        )
+
+    def recent_bars(self, asset: str, limit: int) -> list[Bar]:
+        """Return the latest `limit` bars for an asset, oldest first."""
+        if limit <= 0:
+            return []
+        with self._lock:
+            conn = self._connection()
+            rows = conn.execute(
+                """
+                SELECT ts, close, high, low, has_ohlc, synthetic_ts
+                FROM bars
+                WHERE asset = ?
+                ORDER BY ts DESC
+                LIMIT ?
+                """,
+                (asset, int(limit)),
+            ).fetchall()
+        return [
+            Bar(
+                ts=row["ts"],
+                close=row["close"],
+                high=row["high"],
+                low=row["low"],
+                has_ohlc=bool(row["has_ohlc"]),
+                synthetic_ts=bool(row["synthetic_ts"]),
+            )
+            for row in reversed(rows)
+        ]
+
+    def bar_range(self, asset: str, since: int, until: int) -> list[Bar]:
+        """Return bars with since <= ts <= until, oldest first."""
+        with self._lock:
+            conn = self._connection()
+            rows = conn.execute(
+                """
+                SELECT ts, close, high, low, has_ohlc, synthetic_ts
+                FROM bars
+                WHERE asset = ? AND ts >= ? AND ts <= ?
+                ORDER BY ts ASC
+                """,
+                (asset, int(since), int(until)),
+            ).fetchall()
+        return [
+            Bar(
+                ts=row["ts"],
+                close=row["close"],
+                high=row["high"],
+                low=row["low"],
+                has_ohlc=bool(row["has_ohlc"]),
+                synthetic_ts=bool(row["synthetic_ts"]),
+            )
+            for row in rows
+        ]
+
+    def recent_prices(self, asset: str, limit: int) -> list[PriceRecord]:
+        """Return the latest `limit` price rows for an asset, oldest first."""
+        if limit <= 0:
+            return []
+        with self._lock:
+            conn = self._connection()
+            rows = conn.execute(
+                """
+                SELECT asset, source, ts, kind, price, synthetic_ts
+                FROM prices
+                WHERE asset = ?
+                ORDER BY ts DESC
+                LIMIT ?
+                """,
+                (asset, int(limit)),
+            ).fetchall()
+        return [
+            PriceRecord(
+                asset=row["asset"],
+                source=row["source"],
+                ts=row["ts"],
+                kind=row["kind"],
+                price=row["price"],
+                synthetic_ts=bool(row["synthetic_ts"]),
+            )
+            for row in reversed(rows)
+        ]
+
+    def price_range(
+        self, asset: str, since: int, until: int
+    ) -> list[PriceRecord]:
+        """Return price rows with since <= ts <= until, oldest first."""
+        with self._lock:
+            conn = self._connection()
+            rows = conn.execute(
+                """
+                SELECT asset, source, ts, kind, price, synthetic_ts
+                FROM prices
+                WHERE asset = ? AND ts >= ? AND ts <= ?
+                ORDER BY ts ASC
+                """,
+                (asset, int(since), int(until)),
+            ).fetchall()
+        return [
+            PriceRecord(
+                asset=row["asset"],
+                source=row["source"],
+                ts=row["ts"],
+                kind=row["kind"],
+                price=row["price"],
+                synthetic_ts=bool(row["synthetic_ts"]),
+            )
+            for row in rows
+        ]
+
+    @staticmethod
+    def _prune_locked(conn: sqlite3.Connection, before_ts: int) -> int:
+        deleted = 0
+        for table in ("prices", "bars", "snapshots"):
+            cursor = conn.execute(
+                f"DELETE FROM {table} WHERE ts < ?",  # noqa: S608 - fixed table names
+                (int(before_ts),),
+            )
+            deleted += cursor.rowcount if cursor.rowcount > 0 else 0
+        return deleted
+
+    def prune(self, before_ts: int) -> int:
+        """Delete prices/bars/snapshots with ts < before_ts, return row count."""
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                return self._prune_locked(conn, before_ts)
+
+    def prune_if_due(
+        self,
+        now: int | float | datetime,
+        *,
+        retention_days: int = HISTORY_RETENTION_DAYS,
+        interval_seconds: int = PRUNE_INTERVAL_SECONDS,
+    ) -> bool:
+        """Prune old rows when 24 h have elapsed since meta.last_prune_ts."""
+        now_ts = _epoch_seconds(now)
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                row = conn.execute(
+                    "SELECT value FROM meta WHERE key = 'last_prune_ts'"
+                ).fetchone()
+                if row is not None:
+                    try:
+                        last_ts = int(row["value"])
+                    except (TypeError, ValueError):
+                        last_ts = None
+                    if last_ts is not None:
+                        age = now_ts - last_ts
+                        if 0 <= age < int(interval_seconds):
+                            return False
+                before_ts = now_ts - int(retention_days) * 86400
+                self._prune_locked(conn, before_ts)
+                conn.execute(
+                    """
+                    INSERT INTO meta(key, value) VALUES('last_prune_ts', ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    (str(now_ts),),
+                )
+                return True
+
+    def get_meta(self, key: str) -> Optional[str]:
+        """Read one meta value, or None if the key does not exist."""
+        with self._lock:
+            conn = self._connection()
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key = ?", (key,)
+            ).fetchone()
+        return row["value"] if row is not None else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        """Insert or replace one meta value."""
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO meta(key, value) VALUES(?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    (key, str(value)),
+                )
+
+
+def open_default_store() -> Optional[HistoryStore]:
+    """Open history at the state path, then temp fallback, else None."""
+    candidates = [
+        default_history_path(),
+        Path(tempfile.gettempdir()) / f"{APP_DIR_NAME}-history.db",
+    ]
+    errors: list[str] = []
+    for path in candidates:
+        store = HistoryStore(path)
+        try:
+            store.open()
+            return store
+        except (OSError, sqlite3.Error) as exc:
+            logger.warning("Cannot open history store at %s: %s", path, exc)
+            try:
+                store.close()
+            except Exception:  # noqa: BLE001 - closing a failed open
+                pass
+            errors.append(f"{path}: {exc}")
+    logger.error(
+        "History persistence disabled for this session: %s", "; ".join(errors)
+    )
+    return None
+
+
+def seed_marker_is_due(raw: Optional[str], now_ts: int) -> bool:
+    """Whether an asset needs a history seed import."""
+    if not raw:
+        return True
+    try:
+        marker = json.loads(raw)
+        marked_ts = int(marker["ts"])
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return True
+    age = int(now_ts) - marked_ts
+    return not (0 <= age < SEED_REFRESH_INTERVAL_SECONDS)

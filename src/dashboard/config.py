@@ -6,6 +6,7 @@ from pathlib import Path
 # --- Raw configuration ---
 APP_DIR_NAME = "dashboard-crypto-stocks"
 WATCHLIST_FILENAME = "watchlist.toml"
+HISTORY_DB_FILENAME = "history.db"
 
 # --- Refresh ---
 REFRESH_INTERVAL_SECONDS = 60
@@ -77,3 +78,10 @@ def default_watchlist_path() -> Path:
     config_home = os.environ.get("XDG_CONFIG_HOME")
     base_dir = Path(config_home) if config_home else Path.home() / ".config"
     return base_dir / APP_DIR_NAME / WATCHLIST_FILENAME
+
+
+def default_history_path() -> Path:
+    """Path to the local history DB: $XDG_STATE_HOME/dashboard-crypto-stocks/history.db."""
+    state_home = os.environ.get("XDG_STATE_HOME")
+    base_dir = Path(state_home) if state_home else Path.home() / ".local" / "state"
+    return base_dir / APP_DIR_NAME / HISTORY_DB_FILENAME

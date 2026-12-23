@@ -1,18 +1,23 @@
-"""Tests for the DashboardService layer (mocked, no network)."""
+"""Tests for the DashboardService layer and SQLite history integration."""
 
 import asyncio
+import json
+import sqlite3
+import time
 from datetime import datetime, timezone
 
 import pytest
 
 from dashboard import service as service_module
 from dashboard.models import Quote
+from dashboard.series import Bar, PricePoint, PriceSeries
 from dashboard.service import DashboardService
+from dashboard.storage import HistoryStore
 from dashboard.watchlist import AlertRules, AssetSpec, Watchlist
 
 
-def _make_quote(symbol: str, price: float, change: float) -> Quote:
-    return Quote(
+def _make_quote(symbol: str, price: float, change: float, **overrides) -> Quote:
+    data = dict(
         symbol=symbol,
         name=symbol,
         price=price,
@@ -22,82 +27,116 @@ def _make_quote(symbol: str, price: float, change: float) -> Quote:
         source="test",
         error=None,
     )
+    data.update(overrides)
+    return Quote(**data)
 
 
-@pytest.mark.asyncio
-async def test_update_asset_keeps_last_known_value_on_failure():
+def _failed_quote(error: str = "API error") -> Quote:
+    return Quote(
+        symbol="BTC",
+        name="Bitcoin",
+        price=None,
+        change_24h=None,
+        change_percent_24h=None,
+        updated_at=None,
+        source="coingecko",
+        error=error,
+    )
+
+
+def _series(
+    values,
+    *,
+    interval: int,
+    end_ts: int,
+    synthetic: bool,
+    ohlc: bool = False,
+) -> PriceSeries:
+    count = len(values)
+    points = [
+        PricePoint(
+            ts=end_ts - (count - 1 - index) * interval,
+            price=float(value),
+            high=float(value) + 2.0 if ohlc else None,
+            low=float(value) - 1.0 if ohlc else None,
+            synthetic_ts=synthetic,
+        )
+        for index, value in enumerate(values)
+    ]
+    return PriceSeries(
+        points=points,
+        interval_seconds=interval,
+        synthetic_ts=synthetic,
+    )
+
+
+def _watchlist_with(crypto=(), stocks=()):
+    return Watchlist(
+        crypto=tuple(crypto),
+        stocks=tuple(stocks),
+        alerts=AlertRules(),
+        source="file",
+    )
+
+
+def test_update_asset_keeps_last_known_value_on_failure():
     """When a quote fails, the service should keep the last known value."""
     service = DashboardService()
 
-    # First: a live quote
-    live = _make_quote("BTC", 50000.0, 100.0)
+    live = _make_quote(
+        "BTC",
+        50000.0,
+        100.0,
+        volume=1_200_000_000.0,
+        day_high=51000.0,
+        day_low=47000.0,
+    )
     service._update_asset("bitcoin", live)
     assert service.get_quote("bitcoin").price == 50000.0
 
-    # Then: a failed quote (price None, error set)
-    failed = Quote(
-        symbol="BTC",
-        name="Bitcoin",
-        price=None,
-        change_24h=None,
-        change_percent_24h=None,
-        updated_at=None,
-        source="coingecko",
-        error="API error",
-    )
-    service._update_asset("bitcoin", failed)
+    service._update_asset("bitcoin", _failed_quote())
 
-    # Should still return the last known value
     q = service.get_quote("bitcoin")
     assert q.price == 50000.0
-    assert q.error == "API error"  # error state reflects latest failure
+    assert q.volume == 1_200_000_000.0
+    assert q.day_high == 51000.0
+    assert q.day_low == 47000.0
+    assert q.error == "API error"
     assert service._state.assets["bitcoin"].consecutive_failures == 1
+    # Failure must not add or replace bars.
+    assert len(service.get_bars("bitcoin")) == 1
 
 
-@pytest.mark.asyncio
-async def test_update_asset_no_previous_value_on_failure():
+def test_update_asset_no_previous_value_on_failure():
     """When no previous value exists, failure quote is stored as-is."""
     service = DashboardService()
 
-    failed = Quote(
-        symbol="BTC",
-        name="Bitcoin",
-        price=None,
-        change_24h=None,
-        change_percent_24h=None,
-        updated_at=None,
-        source="coingecko",
-        error="API error",
-    )
-    service._update_asset("bitcoin", failed)
+    service._update_asset("bitcoin", _failed_quote())
 
     q = service.get_quote("bitcoin")
     assert q.price is None
     assert q.error == "API error"
+    assert service.get_bars("bitcoin") == []
 
 
 @pytest.mark.asyncio
 async def test_refresh_all_skips_overlapping_cycle():
     """refresh_all should not start a new cycle if one is in progress."""
     service = DashboardService()
-
-    # Manually set cycle in progress
     service._state._cycle_in_progress = True
 
-    # Call refresh_all — should return immediately without error
     await service.refresh_all()
 
-    # Cycle should still be in progress (we didn't actually fetch)
     assert service.is_cycle_in_progress() is True
 
 
 @pytest.mark.asyncio
 async def test_refresh_all_records_cycle_end(monkeypatch):
     """A finished cycle records its end time after the start time."""
-    async def fake_crypto(_client, ids=None):
+    async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
         return {}, {}
 
-    async def fake_stocks(symbols=None, delay_seconds=0.0):
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
         return {}, {}
 
     monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
@@ -112,50 +151,144 @@ async def test_refresh_all_records_cycle_end(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_refresh_all_seeds_sparkline_history(monkeypatch):
-    """Historical series from the APIs are downsampled and stored per asset."""
+async def test_refresh_all_seeds_canonical_bars_with_live_close(monkeypatch):
+    """API series are resampled into capped canonical bars and the live price merges."""
+    now_ts = int(time.time())
     crypto_quote = _make_quote("BTC", 50000.0, 100.0)
     stock_quote = _make_quote("NVDA", 200.0, 4.0)
-    crypto_history = [100.0 + i for i in range(168)]
-    stock_history = [190.0 + i * 0.1 for i in range(130)]
+    crypto_history = _series(
+        [100.0 + i for i in range(168)],
+        interval=3600,
+        end_ts=now_ts,
+        synthetic=True,
+    )
+    stock_history = _series(
+        [190.0 + i * 0.1 for i in range(130)],
+        interval=900,
+        end_ts=now_ts,
+        synthetic=False,
+        ohlc=True,
+    )
 
-    async def fake_crypto(_client, ids=None):
+    async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
         return {"bitcoin": crypto_quote}, {"bitcoin": crypto_history}
 
-    async def fake_stocks(symbols=None, delay_seconds=0.0):
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
         return {"NVDA": stock_quote}, {"NVDA": stock_history}
 
     monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
     monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
 
-    svc = DashboardService()
+    watchlist = _watchlist_with(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),),
+        stocks=(AssetSpec("NVDA", "stock", "NVDA", "NVIDIA"),),
+    )
+    svc = DashboardService(watchlist=watchlist)
     await svc.refresh_all()
 
+    btc_bars = svc.get_bars("bitcoin")
     btc_history = svc.get_price_history("bitcoin")
-    assert len(btc_history) == service_module.SEED_HISTORY_POINTS + 1
-    assert btc_history[0] == crypto_history[0]
-    assert btc_history[-1] == 50000.0  # live price appended
-    assert btc_history[-2] == crypto_history[-1]
+    assert len(btc_bars) == service_module.MAX_PRICE_HISTORY
+    assert len(btc_history) == service_module.MAX_PRICE_HISTORY
+    assert btc_history == [bar.close for bar in btc_bars]
+    assert btc_history[-1] == 50000.0
+    assert btc_bars[-1].has_ohlc is False
 
-    nvda_history = svc.get_price_history("NVDA")
-    assert len(nvda_history) == service_module.SEED_HISTORY_POINTS + 1
-    assert nvda_history[0] == stock_history[0]
-    assert nvda_history[-1] == 200.0
+    nvda_bars = svc.get_bars("NVDA")
+    assert len(nvda_bars) == service_module.MAX_PRICE_HISTORY
+    assert nvda_bars[-1].close == 200.0
+
+    # get_bars returns copies.
+    copy = svc.get_bars("bitcoin")
+    copy.clear()
+    assert len(svc.get_bars("bitcoin")) == service_module.MAX_PRICE_HISTORY
+
+    detail = svc.get_detail_data("bitcoin")
+    assert detail["spec"].key == "bitcoin"
+    assert detail["quote"].price == 50000.0
+    assert detail["bars"] == svc.get_bars("bitcoin")
+    assert detail["indicators"].signal is not None
 
 
-def test_downsample_keeps_endpoints():
-    """Downsampling reduces the series and keeps first and last values."""
-    values = [float(i) for i in range(168)]
-    sampled = service_module._downsample(values, 20)
-    assert len(sampled) == 20
-    assert sampled[0] == 0.0
-    assert sampled[-1] == 167.0
-    assert service_module._downsample([1.0, 2.0], 20) == [1.0, 2.0]
+def test_update_asset_merges_live_bucket_and_respects_ohlc_rules():
+    """Live updates change close, extend range only with OHLC, cap at 60 bars."""
+    service = DashboardService()
+    interval = 3600
+    now_ts = 100 * interval + 120
+    seed = _series(
+        [10.0 + i for i in range(80)],
+        interval=interval,
+        end_ts=now_ts,
+        synthetic=True,
+        ohlc=True,
+    )
+
+    service._update_asset(
+        "bitcoin",
+        _make_quote("BTC", 105.0, 1.0),
+        seed,
+        source="coingecko",
+        now_ts=now_ts,
+    )
+    bars = service.get_bars("bitcoin")
+    assert len(bars) == 60
+    assert bars[-1].close == 105.0
+    assert bars[-1].high == 105.0  # live close is above the seed high (91)
+    assert bars[-1].low == 88.0  # seed low for the last bucket
+    assert bars[-1].has_ohlc is True
+    assert bars[-1].synthetic_ts is True
+
+    service._update_asset(
+        "bitcoin",
+        _make_quote("BTC", 200.0, 2.0),
+        source="coingecko",
+        now_ts=now_ts + 30,
+    )
+    bars = service.get_bars("bitcoin")
+    assert len(bars) == 60
+    assert bars[-1].ts == 100 * interval
+    assert bars[-1].close == 200.0
+    assert bars[-1].high == 200.0
+    assert bars[-1].low == 88.0
+
+    service._update_asset(
+        "bitcoin",
+        _make_quote("BTC", 201.0, 2.0),
+        source="coingecko",
+        now_ts=now_ts + interval,
+    )
+    bars = service.get_bars("bitcoin")
+    assert len(bars) == 60
+    assert bars[-1].ts == 101 * interval
+    assert bars[-1].close == 201.0
+    assert bars[-1].has_ohlc is False
+    assert bars[-1].high is None
+    assert bars[-1].synthetic_ts is False
+
+    # A close-only seed bucket stays close-only after a live update.
+    close_only = _series(
+        [50.0, 51.0],
+        interval=interval,
+        end_ts=now_ts + 2 * interval,
+        synthetic=True,
+        ohlc=False,
+    )
+    service._update_asset(
+        "ethereum",
+        _make_quote("ETH", 52.0, 1.0),
+        close_only,
+        source="coingecko",
+        now_ts=now_ts + 2 * interval + 10,
+    )
+    eth_bar = service.get_bars("ethereum")[-1]
+    assert eth_bar.close == 52.0
+    assert eth_bar.has_ohlc is False
+    assert eth_bar.high is None
+    assert eth_bar.low is None
 
 
-@pytest.mark.asyncio
-async def test_all_quotes_returns_copies():
-    """all_quotes should return current quotes for all assets."""
+def test_all_quotes_returns_current_quotes():
+    """all_quotes returns the current quote for each asset."""
     service = DashboardService()
 
     q1 = _make_quote("BTC", 50000.0, 100.0)
@@ -177,16 +310,7 @@ def test_quote_is_live_stale_offline():
     assert live.is_stale is False
     assert live.is_offline is False
 
-    failed = Quote(
-        symbol="BTC",
-        name="Bitcoin",
-        price=None,
-        change_24h=None,
-        change_percent_24h=None,
-        updated_at=None,
-        source="test",
-        error="error",
-    )
+    failed = _failed_quote("error")
     assert failed.is_live is False
     assert failed.is_offline is True
 
@@ -204,25 +328,25 @@ def test_quote_is_live_stale_offline():
     assert stale.is_stale is True
 
 
-def _watchlist_with(crypto=(), stocks=()):
-    return Watchlist(
-        crypto=tuple(crypto),
-        stocks=tuple(stocks),
-        alerts=AlertRules(),
-        source="file",
-    )
-
-
 @pytest.mark.asyncio
 async def test_refresh_all_uses_active_watchlist_and_copies_metadata(monkeypatch):
     """Custom ids/symbols reach the clients; spec ticker/name win on quotes."""
     captured = {}
 
-    async def fake_crypto(_client, ids=None):
+    async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
         captured["ids"] = list(ids)
-        return {"wrapped-bitcoin": _make_quote("OLD", 100.0, 1.0)}, {}
+        return {
+            "wrapped-bitcoin": _make_quote(
+                "OLD",
+                100.0,
+                1.0,
+                volume=1234.0,
+                day_high=110.0,
+                day_low=90.0,
+            )
+        }, {}
 
-    async def fake_stocks(symbols=None, delay_seconds=0.0):
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
         captured["symbols"] = list(symbols)
         captured["delay"] = delay_seconds
         return {"NVDA": _make_quote("OLDSTOCK", 200.0, 4.0)}, {}
@@ -242,6 +366,9 @@ async def test_refresh_all_uses_active_watchlist_and_copies_metadata(monkeypatch
     assert captured["delay"] == service_module.YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS
     assert svc.get_quote("wrapped-bitcoin").symbol == "WBTC"
     assert svc.get_quote("wrapped-bitcoin").name == "Wrapped Bitcoin"
+    assert svc.get_quote("wrapped-bitcoin").volume == 1234.0
+    assert svc.get_quote("wrapped-bitcoin").day_high == 110.0
+    assert svc.get_quote("wrapped-bitcoin").day_low == 90.0
     assert svc.get_quote("NVDA").symbol == "NVX"
     assert svc.get_quote("NVDA").name == "Nvidia Custom"
 
@@ -251,11 +378,11 @@ async def test_refresh_all_skips_empty_sections(monkeypatch):
     """An empty section never calls its client (stocks-only and crypto-only)."""
     calls = []
 
-    async def fake_crypto(_client, ids=None):
+    async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
         calls.append(("crypto", list(ids)))
         return {coin: _make_quote(coin.upper(), 100.0, 1.0) for coin in ids}, {}
 
-    async def fake_stocks(symbols=None, delay_seconds=0.0):
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
         calls.append(("stocks", list(symbols)))
         return {symbol: _make_quote(symbol, 200.0, 2.0) for symbol in symbols}, {}
 
@@ -263,7 +390,9 @@ async def test_refresh_all_skips_empty_sections(monkeypatch):
     monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
 
     crypto_only = DashboardService(
-        watchlist=_watchlist_with(crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),))
+        watchlist=_watchlist_with(
+            crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),)
+        )
     )
     await crypto_only.refresh_all()
     assert calls == [("crypto", ["bitcoin"])]
@@ -271,7 +400,9 @@ async def test_refresh_all_skips_empty_sections(monkeypatch):
 
     calls.clear()
     stocks_only = DashboardService(
-        watchlist=_watchlist_with(stocks=(AssetSpec("AMD", "stock", "AMD", "AMD"),))
+        watchlist=_watchlist_with(
+            stocks=(AssetSpec("AMD", "stock", "AMD", "AMD"),)
+        )
     )
     await stocks_only.refresh_all()
     assert calls == [("stocks", ["AMD"])]
@@ -285,14 +416,14 @@ async def test_set_watchlist_waits_for_cycle_then_prunes_and_refreshes(monkeypat
     release = asyncio.Event()
     fetch_ids = []
 
-    async def fake_crypto(_client, ids=None):
+    async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
         fetch_ids.append(list(ids))
         started.set()
         if len(fetch_ids) == 1:
             await release.wait()
         return {coin: _make_quote(coin.upper(), 100.0, 1.0) for coin in ids}, {}
 
-    async def fake_stocks(symbols=None, delay_seconds=0.0):
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
         return {}, {}
 
     monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
@@ -328,6 +459,268 @@ async def test_set_watchlist_waits_for_cycle_then_prunes_and_refreshes(monkeypat
     assert svc.watchlist is new
     assert fetch_ids == [["bitcoin", "ethereum"], ["bitcoin", "solana"]]
     assert svc.get_quote("ethereum") is None
+    assert svc.get_bars("ethereum") == []
     assert svc.get_quote("solana").name == "Solana"
     assert svc.get_quote("bitcoin").symbol == "BT2"
     assert svc.get_quote("bitcoin").name == "Bitcoin New"
+
+
+@pytest.mark.asyncio
+async def test_start_stop_executor_and_db_bars_loaded_before_fetch(
+    monkeypatch, tmp_path
+):
+    """start() opens DB on load, loads last 60 bars and owns one history executor."""
+    store = HistoryStore(tmp_path / "history.db")
+    store.open()
+    bars = [
+        Bar(
+            ts=3600 * i,
+            close=100.0 + i,
+            high=101.0 + i,
+            low=99.0 + i,
+            has_ohlc=True,
+            synthetic_ts=True,
+        )
+        for i in range(1, 71)
+    ]
+    store.upsert_bars("bitcoin", bars, source="coingecko")
+    store.upsert_bars("ethereum", bars[:2], source="coingecko")
+    monkeypatch.setattr(service_module, "open_default_store", lambda: store)
+
+    watchlist = _watchlist_with(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),)
+    )
+    svc = DashboardService(watchlist=watchlist)
+    await svc.start()
+    try:
+        assert svc.history_store is store
+        executor = svc._history_executor
+        assert executor is not None
+        assert executor._max_workers == 1
+        assert executor._thread_name_prefix == "history-store"
+        assert len(svc.get_bars("bitcoin")) == 60
+        assert svc.get_bars("bitcoin")[0].ts == bars[-60].ts
+        assert svc.get_bars("ethereum") == []
+        assert store.get_meta("last_prune_ts") is not None
+    finally:
+        await svc.stop()
+
+    assert svc.history_store is None
+    assert svc._history_executor is None
+    assert store._conn is None
+
+
+@pytest.mark.asyncio
+async def test_seed_markers_skip_history_within_hour_and_refresh_when_stale(
+    monkeypatch, tmp_path
+):
+    """Only missing/stale seeded:<asset> markers trigger history fetch."""
+    store = HistoryStore(tmp_path / "history.db")
+    store.open()
+    monkeypatch.setattr(service_module, "open_default_store", lambda: store)
+    calls = []
+    now_ts = int(time.time())
+    series = _series(
+        [100.0 + i for i in range(30)],
+        interval=3600,
+        end_ts=now_ts,
+        synthetic=True,
+    )
+
+    async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
+        calls.append(include_history)
+        quotes = {"bitcoin": _make_quote("BTC", 50000.0, 1.0)}
+        histories = {"bitcoin": series} if include_history else {}
+        return quotes, histories
+
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
+        return {}, {}
+
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+
+    watchlist = _watchlist_with(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),)
+    )
+    svc = DashboardService(watchlist=watchlist)
+    await svc.start()
+    try:
+        await svc.refresh_all()
+        assert calls == [True]
+        marker_raw = store.get_meta("seeded:bitcoin")
+        assert marker_raw is not None
+        marker = json.loads(marker_raw)
+        assert set(marker) == {"ts", "source", "interval_seconds", "synthetic_ts"}
+        assert marker["source"] == "coingecko"
+        assert marker["interval_seconds"] == 3600
+        assert marker["synthetic_ts"] is True
+        snapshot = store.latest_snapshot_before("bitcoin", marker["ts"] + 1)
+        assert snapshot is not None
+        assert snapshot.ts == marker["ts"]
+        assert snapshot.signal is not None
+        assert snapshot.close == 50000.0
+        stored_bars = store.recent_bars("bitcoin", 60)
+        assert len(stored_bars) == 30
+        assert stored_bars[-1].close == 50000.0
+
+        await svc.refresh_all()
+        assert calls == [True, False]
+
+        store.set_meta(
+            "seeded:bitcoin",
+            json.dumps(
+                {
+                    "ts": now_ts - 7200,
+                    "source": "coingecko",
+                    "interval_seconds": 3600,
+                    "synthetic_ts": True,
+                }
+            ),
+        )
+        await svc.refresh_all()
+        assert calls == [True, False, True]
+    finally:
+        await svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_removed_asset_archived_and_new_asset_bars_load_before_fetch(
+    monkeypatch, tmp_path
+):
+    """Removed assets stay in DB; newly active assets load stored bars before refresh."""
+    store = HistoryStore(tmp_path / "history.db")
+    store.open()
+    now_ts = int(time.time())
+    stored_solana = [
+        Bar(
+            ts=now_ts - 7200,
+            close=10.0,
+            high=None,
+            low=None,
+            has_ohlc=False,
+            synthetic_ts=False,
+        ),
+        Bar(
+            ts=now_ts - 3600,
+            close=11.0,
+            high=None,
+            low=None,
+            has_ohlc=False,
+            synthetic_ts=False,
+        ),
+    ]
+    store.upsert_bars("solana", stored_solana, source="coingecko")
+    monkeypatch.setattr(service_module, "open_default_store", lambda: store)
+
+    old = _watchlist_with(
+        crypto=(
+            AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),
+            AssetSpec("ethereum", "crypto", "ETH", "Ethereum"),
+        )
+    )
+    new = _watchlist_with(
+        crypto=(
+            AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),
+            AssetSpec("solana", "crypto", "SOL", "Solana"),
+        )
+    )
+    svc = DashboardService(watchlist=old)
+    holder = {"svc": svc}
+    captured_solana_bars = []
+    call_count = 0
+
+    async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 2:
+            captured_solana_bars.extend(holder["svc"].get_bars("solana"))
+        return {coin: _make_quote(coin.upper(), 100.0, 1.0) for coin in ids}, {}
+
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
+        return {}, {}
+
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+
+    await svc.start()
+    try:
+        await svc.refresh_all()
+        # Solana is not active yet, so its stored bars are not loaded.
+        assert svc.get_bars("solana") == []
+        assert store.recent_bars("ethereum", 10)
+
+        await svc.set_watchlist(new)
+        assert captured_solana_bars == stored_solana
+        assert svc.get_bars("ethereum") == []
+        # Removed asset history remains archived in SQLite.
+        assert store.recent_bars("ethereum", 10)
+        assert svc.get_quote("solana").price == 100.0
+        assert len(svc.get_bars("solana")) >= 2
+    finally:
+        await svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_persistence_disabled_at_start_keeps_ui_working(monkeypatch):
+    """A missing history store does not stop cycles; persistence stays off."""
+    monkeypatch.setattr(service_module, "open_default_store", lambda: None)
+
+    async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
+        return {"bitcoin": _make_quote("BTC", 100.0, 1.0)}, {}
+
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
+        return {}, {}
+
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+
+    watchlist = _watchlist_with(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),)
+    )
+    svc = DashboardService(watchlist=watchlist)
+    await svc.start()
+    try:
+        assert svc.history_store is None
+        await svc.refresh_all()
+        assert svc.get_quote("bitcoin").price == 100.0
+    finally:
+        await svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_mid_run_sqlite_error_disables_persistence_without_breaking_cycle(
+    monkeypatch, tmp_path
+):
+    """A SQLite error during persist disables the store; quotes still update."""
+    store = HistoryStore(tmp_path / "history.db")
+    store.open()
+    monkeypatch.setattr(service_module, "open_default_store", lambda: store)
+
+    def failing_record_cycle(*args, **kwargs):
+        raise sqlite3.OperationalError("disk full")
+
+    monkeypatch.setattr(store, "record_cycle", failing_record_cycle)
+
+    async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
+        return {"bitcoin": _make_quote("BTC", 123.0, 1.0)}, {}
+
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
+        return {}, {}
+
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+
+    watchlist = _watchlist_with(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),)
+    )
+    svc = DashboardService(watchlist=watchlist)
+    await svc.start()
+    try:
+        await svc.refresh_all()
+        assert svc.get_quote("bitcoin").price == 123.0
+        assert svc.history_store is None
+        # A second cycle still works with persistence disabled.
+        await svc.refresh_all()
+        assert svc.get_quote("bitcoin").price == 123.0
+    finally:
+        await svc.stop()

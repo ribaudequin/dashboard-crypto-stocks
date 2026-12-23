@@ -12,6 +12,7 @@ from dashboard.analysis import (
     SIGNAL_HOLD,
     SIGNAL_SELL,
     ema_gap_percent,
+    macd,
     rsi,
     technical_signal,
 )
@@ -84,6 +85,21 @@ def change_color(change: Optional[float]) -> str:
     if change < 0:
         return COLOR_DOWN
     return COLOR_FLAT
+
+
+def format_volume(volume: Optional[float]) -> str:
+    """Format a volume compactly: 1.2B, 450M, 12K, 0 or an em-dash."""
+    if volume is None or not math.isfinite(volume):
+        return "—"
+    if volume == 0:
+        return "0"
+    sign = "-" if volume < 0 else ""
+    value = abs(volume)
+    for threshold, suffix in ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")):
+        if value >= threshold:
+            scaled = f"{value / threshold:.1f}".rstrip("0").rstrip(".")
+            return f"{sign}{scaled}{suffix}"
+    return f"{sign}{value:.0f}"
 
 
 def format_updated_at(updated_at: Optional[datetime]) -> str:
@@ -307,6 +323,8 @@ PRO_COLUMN_WIDTHS = {
     "signal": 7,
     "rsi": 5,
     "ema": 8,
+    "macd": 8,
+    "vol": 7,
     "spark": 14,
     "source": 9,
     "updated": 8,
@@ -319,6 +337,8 @@ PRO_COLUMN_HEADERS = {
     "signal": "SIGNAL",
     "rsi": "RSI",
     "ema": "EMA GAP",
+    "macd": "MACD",
+    "vol": "VOL",
     "spark": "TREND",
     "source": "SOURCE",
     "updated": "UPDATED",
@@ -355,6 +375,20 @@ PRO_NARROW_COLUMNS = (
     "ema",
     "status",
 )
+PRO_EXTENDED_COLUMNS = (
+    "asset",
+    "price",
+    "percent",
+    "signal",
+    "rsi",
+    "ema",
+    "macd",
+    "vol",
+    "spark",
+    "source",
+    "updated",
+    "status",
+)
 
 
 def _min_screen_width(columns: tuple[str, ...]) -> int:
@@ -364,11 +398,14 @@ def _min_screen_width(columns: tuple[str, ...]) -> int:
 
 PRO_FULL_MIN_WIDTH = _min_screen_width(PRO_FULL_COLUMNS)
 PRO_MID_MIN_WIDTH = _min_screen_width(PRO_MID_COLUMNS)
+PRO_EXTENDED_MIN_WIDTH = _min_screen_width(PRO_EXTENDED_COLUMNS)
 PRO_SOURCE_LABELS = {"coingecko": "CoinGecko", "yfinance": "Yahoo"}
 
 
 def pro_columns_for_width(width: int) -> tuple[str, ...]:
     """Choose the professional table columns that fit the terminal width."""
+    if width >= PRO_EXTENDED_MIN_WIDTH:
+        return PRO_EXTENDED_COLUMNS
     if width >= PRO_FULL_MIN_WIDTH:
         return PRO_FULL_COLUMNS
     if width >= PRO_MID_MIN_WIDTH:
@@ -447,6 +484,7 @@ def build_table_row(
     signal = technical_signal(history)
     rsi_value = rsi(history)
     ema_gap = ema_gap_percent(history)
+    macd_result = macd(history)
 
     row = Text()
     for i, (column, width) in enumerate(zip(columns, widths)):
@@ -495,6 +533,20 @@ def build_table_row(
                 "right",
                 f"bold {change_color(ema_gap)}",
             )
+        elif column == "macd":
+            histogram_pct = (
+                macd_result.histogram_pct if macd_result is not None else None
+            )
+            _append_cell(
+                row,
+                format_percent_only(histogram_pct),
+                width,
+                "right",
+                f"bold {change_color(histogram_pct)}",
+            )
+        elif column == "vol":
+            volume = quote.volume if quote is not None else None
+            _append_cell(row, format_volume(volume), width, "right", COLOR_MUTED)
         elif column == "spark":
             spark = render_sparkline(history, width=width)
             _append_cell(row, spark, width, "right", spark_color(history))

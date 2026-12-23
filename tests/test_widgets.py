@@ -5,6 +5,7 @@ from dashboard.widgets import (
     sparkline_style,
     format_price,
     format_change,
+    format_volume,
     countdown_seconds,
 )
 
@@ -111,3 +112,17 @@ def test_countdown_never_shows_zero():
     assert countdown_seconds(59.2, 60) == 1
     assert countdown_seconds(70.0, 60) == 1
     assert countdown_seconds(0.05, 60) == 60
+
+
+def test_format_volume_cases():
+    """Volume uses compact human-readable suffixes with safe guards."""
+    assert format_volume(None) == "—"
+    assert format_volume(0) == "0"
+    assert format_volume(0.0) == "0"
+    assert format_volume(999) == "999"
+    assert format_volume(12_000) == "12K"
+    assert format_volume(450_000_000) == "450M"
+    assert format_volume(1_200_000_000) == "1.2B"
+    assert format_volume(-1_200_000_000) == "-1.2B"
+    assert format_volume(float("nan")) == "—"
+    assert format_volume(float("inf")) == "—"

@@ -6,7 +6,16 @@ import time
 import pytest
 from textual.app import App
 
+from dashboard import service as service_module
 from dashboard.screens import DashboardScreen
+from dashboard.series import Bar
+from dashboard.service import DashboardService
+from dashboard.storage import HistoryStore
+from dashboard.widgets import (
+    PRO_EXTENDED_COLUMNS,
+    PRO_EXTENDED_MIN_WIDTH,
+    pro_columns_for_width,
+)
 from dashboard.watchlist import (
     AlertRules,
     AssetSpec,
@@ -144,6 +153,29 @@ async def test_headless_rapid_toggles_and_resize_keep_final_layout():
         assert not screen._rebuild_lock.locked()
 
 
+@pytest.mark.asyncio
+async def test_headless_width_sweep_adds_extended_table_only_at_136():
+    """Professional rows stay one line and fill width - 4 across 80-160 columns."""
+    service = _FakeService()
+    screen = DashboardScreen(service=service)
+    app = _HeadlessApp(screen)
+
+    async with app.run_test(size=(80, 30)) as pilot:
+        for width in (80, 95, 96, 116, 117, 135, 136, 140, 160):
+            await pilot.resize_terminal(width, 30)
+            await pilot.pause()
+            assert screen._pro_columns == pro_columns_for_width(width)
+            if width >= PRO_EXTENDED_MIN_WIDTH:
+                assert screen._pro_columns == PRO_EXTENDED_COLUMNS
+            else:
+                assert "macd" not in screen._pro_columns
+                assert "vol" not in screen._pro_columns
+
+            row = next(iter(screen._cards.values()))
+            assert row.size.height == 1
+            assert len(row.renderable.plain) == width - 4
+
+
 def _two_plus_three_watchlist() -> Watchlist:
     return Watchlist(
         crypto=(
@@ -269,3 +301,69 @@ name = "AMD Custom"
         assert len(notices) == 1
         assert "Watchlist:" in notices[0][0]
         assert len(invalid_screen._cards) == 13
+
+
+@pytest.mark.asyncio
+async def test_headless_restart_loads_db_bars_before_api(monkeypatch, tmp_path):
+    """A restarted app mounts from stored bars while the first API cycle is pending."""
+    store = HistoryStore(tmp_path / "history.db")
+    store.open()
+    now_ts = int(time.time())
+    store.upsert_bars(
+        "bitcoin",
+        [
+            Bar(
+                ts=now_ts - 7200,
+                close=100.0,
+                high=None,
+                low=None,
+                has_ohlc=False,
+                synthetic_ts=False,
+            ),
+            Bar(
+                ts=now_ts - 3600,
+                close=101.0,
+                high=None,
+                low=None,
+                has_ohlc=False,
+                synthetic_ts=False,
+            ),
+        ],
+        source="coingecko",
+    )
+    monkeypatch.setattr(service_module, "open_default_store", lambda: store)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocked_crypto(_client, ids=None, *, include_history=True, now=None):
+        started.set()
+        await release.wait()
+        return {}, {}
+
+    async def no_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
+        return {}, {}
+
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", blocked_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", no_stocks)
+
+    watchlist = Watchlist(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),),
+        stocks=(),
+        alerts=AlertRules(),
+        source="file",
+    )
+    service = DashboardService(watchlist=watchlist)
+    await service.start()
+    screen = DashboardScreen(service=service)
+    app = _HeadlessApp(screen)
+    try:
+        async with app.run_test(size=(120, 40)) as pilot:
+            await started.wait()
+            await pilot.pause()
+            assert service.all_quotes() == {}
+            assert service.get_price_history("bitcoin") == [100.0, 101.0]
+            assert len(screen._cards) == 1
+            screen._populate_assets()
+    finally:
+        release.set()
+        await service.stop()

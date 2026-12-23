@@ -7,6 +7,7 @@ from typing import Optional, Sequence
 from dashboard.api.client import CircuitBreakerOpenError, HttpClient
 from dashboard.config import COINGECKO_CRYPTO_IDS, COINGECKO_VS_CURRENCY
 from dashboard.models import Quote, finite_floats, to_finite_float
+from dashboard.series import SOURCE_INTERVALS, PricePoint, PriceSeries
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +22,9 @@ def _error_quote(crypto_id: str, error: str) -> Quote:
         updated_at=None,
         source="coingecko",
         error=error,
+        volume=None,
+        day_high=None,
+        day_low=None,
     )
 
 
@@ -34,12 +38,13 @@ async def fetch_crypto_quotes(
     *,
     include_history: bool = True,
     now: Optional[datetime] = None,
-) -> tuple[dict[str, Quote], dict[str, list[float]]]:
+) -> tuple[dict[str, Quote], dict[str, PriceSeries]]:
     """Fetch crypto quotes and optionally 7-day sparkline history in one call.
 
-    Uses /coins/markets with sparkline=true, which returns the current price,
-    the 24h change percentage and up to 168 hourly prices for the last 7 days
-    for every requested coin in a single request.
+    Uses /coins/markets with sparkline=true, which returns up to 168 hourly
+    prices for the last 7 days. CoinGecko does not provide timestamps for
+    these points: they are mapped to synthetic hourly UTC timestamps ending
+    at `now` (or the current UTC time), with ``synthetic_ts=True``.
 
     `ids=None` uses the built-in defaults. Returns (quotes, histories) keyed
     by crypto id (e.g. "bitcoin"). On failure, returns error quotes for
@@ -87,8 +92,9 @@ async def fetch_crypto_quotes(
             by_id[entry["id"]] = entry
 
     quotes: dict[str, Quote] = {}
-    histories: dict[str, list[float]] = {}
+    histories: dict[str, PriceSeries] = {}
     timestamp = now or datetime.now(timezone.utc)
+    base_ts = int(timestamp.timestamp())
 
     for crypto_id in requested_ids:
         entry = by_id.get(crypto_id)
@@ -111,12 +117,29 @@ async def fetch_crypto_quotes(
                 quotes[crypto_id] = _error_quote(crypto_id, "invalid change")
                 continue
 
+            volume = to_finite_float(entry.get("total_volume"))
+            day_high = to_finite_float(entry.get("high_24h"))
+            day_low = to_finite_float(entry.get("low_24h"))
+
             if include_history:
                 sparkline = entry.get("sparkline_in_7d")
                 raw_prices = sparkline.get("price") if isinstance(sparkline, dict) else None
                 history = finite_floats(raw_prices)
                 if history:
-                    histories[crypto_id] = history
+                    count = len(history)
+                    points = [
+                        PricePoint(
+                            ts=base_ts - (count - 1 - index) * SOURCE_INTERVALS["coingecko"],
+                            price=value,
+                            synthetic_ts=True,
+                        )
+                        for index, value in enumerate(history)
+                    ]
+                    histories[crypto_id] = PriceSeries(
+                        points=points,
+                        interval_seconds=SOURCE_INTERVALS["coingecko"],
+                        synthetic_ts=True,
+                    )
 
             # change_24h absolute is not provided by /coins/markets.
             quotes[crypto_id] = Quote(
@@ -128,6 +151,9 @@ async def fetch_crypto_quotes(
                 updated_at=timestamp if price is not None else None,
                 source="coingecko",
                 error=None if price is not None else "No price data returned",
+                volume=volume,
+                day_high=day_high,
+                day_low=day_low,
             )
         except Exception as exc:  # noqa: BLE001 - isolate malformed entries
             logger.error("CoinGecko parsing failed for %s: %s", crypto_id, exc)

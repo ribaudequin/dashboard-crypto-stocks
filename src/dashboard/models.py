@@ -32,7 +32,13 @@ def finite_floats(values: object) -> list[float]:
 
 @dataclass
 class Quote:
-    """A single price quote for an asset."""
+    """A single price quote for an asset.
+
+    CoinGecko volume/day_high/day_low are rolling 24 h values
+    (total_volume/high_24h/low_24h). Yahoo values are regular-session day
+    values (regularMarketVolume/regularMarketDayHigh/regularMarketDayLow),
+    excluding pre/post market activity.
+    """
 
     symbol: str
     name: str
@@ -42,6 +48,9 @@ class Quote:
     updated_at: Optional[datetime]
     source: str  # "coingecko" or "yfinance"
     error: Optional[str] = None
+    volume: Optional[float] = None
+    day_high: Optional[float] = None
+    day_low: Optional[float] = None
 
     @property
     def is_live(self) -> bool:
