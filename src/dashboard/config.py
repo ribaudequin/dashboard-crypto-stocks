@@ -1,5 +1,12 @@
 """Centralised configuration for the dashboard."""
 
+import os
+from pathlib import Path
+
+# --- Raw configuration ---
+APP_DIR_NAME = "dashboard-crypto-stocks"
+WATCHLIST_FILENAME = "watchlist.toml"
+
 # --- Refresh ---
 REFRESH_INTERVAL_SECONDS = 60
 
@@ -24,9 +31,49 @@ YAHOO_STOCK_SYMBOLS = [
 YAHOO_TIMEOUT_SECONDS = 10
 YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS = 1.0
 
+# --- Built-in display metadata (lowercase key lookup) ---
+ASSET_TICKERS = {
+    "bitcoin": "BTC",
+    "ethereum": "ETH",
+    "solana": "SOL",
+    "zcash": "ZEC",
+    "amd": "AMD",
+    "ant": "ANT",
+    "nvda": "NVDA",
+    "tsla": "TSLA",
+    "meta": "META",
+    "spcx": "SPCX",
+    "aapl": "AAPL",
+    "ibm": "IBM",
+    "googl": "GOOGL",
+}
+
+ASSET_NAMES = {
+    "bitcoin": "Bitcoin",
+    "ethereum": "Ethereum",
+    "solana": "Solana",
+    "zcash": "Zcash",
+    "amd": "AMD",
+    "ant": "Anthropic",
+    "nvda": "NVIDIA",
+    "tsla": "Tesla",
+    "meta": "Meta",
+    "spcx": "SpaceX",
+    "aapl": "Apple",
+    "ibm": "IBM",
+    "googl": "Alphabet",
+}
+
 # --- HTTP / retry / circuit breaker ---
 HTTP_TIMEOUT_SECONDS = 10
 MAX_RETRIES = 3
 BACKOFF_BASE_SECONDS = 1.0
 CIRCUIT_BREAKER_THRESHOLD = 3  # consecutive failures before opening
 CIRCUIT_BREAKER_RESET_SECONDS = 30
+
+
+def default_watchlist_path() -> Path:
+    """Path to the user watchlist: $XDG_CONFIG_HOME/dashboard-crypto-stocks/watchlist.toml."""
+    config_home = os.environ.get("XDG_CONFIG_HOME")
+    base_dir = Path(config_home) if config_home else Path.home() / ".config"
+    return base_dir / APP_DIR_NAME / WATCHLIST_FILENAME

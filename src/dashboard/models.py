@@ -1,8 +1,33 @@
 """Data models for crypto and stock quotes."""
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
+
+
+def to_finite_float(value: object) -> Optional[float]:
+    """Convert a raw numeric value to a finite float, or None if invalid."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return result if math.isfinite(result) else None
+
+
+def finite_floats(values: object) -> list[float]:
+    """Extract finite numeric values from a raw JSON list."""
+    if not isinstance(values, list):
+        return []
+    result: list[float] = []
+    for value in values:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            number = to_finite_float(value)
+            if number is not None:
+                result.append(number)
+    return result
 
 
 @dataclass

@@ -70,3 +70,13 @@ def test_configure_logging_uses_null_handler_when_no_file_writable(tmp_path, mon
     handlers = logging.getLogger().handlers
     assert any(isinstance(h, logging.NullHandler) for h in handlers)
     assert not _file_handlers()
+
+
+def test_app_binds_w_to_watchlist_reload():
+    """The 'w' key reloads the watchlist and is shown in the footer."""
+    assert any(
+        binding.key == "w"
+        and binding.action == "reload_watchlist"
+        and binding.show
+        for binding in main_module.DashboardApp.BINDINGS
+    )

@@ -193,3 +193,142 @@ def test_fetch_one_symbol_honours_retry_after_on_429(monkeypatch):
     assert history == [180.0, 181.5, 182.33]
     assert len(_FakeSession.instances) == 1
     assert _FakeSession.instances[0].closed is True
+
+
+def test_fetch_one_symbol_falls_back_for_garbage_retry_after(monkeypatch):
+    """A non-numeric Retry-After uses exponential backoff instead of crashing."""
+    sleeps = []
+    monkeypatch.setattr(yahoo.time, "sleep", sleeps.append)
+
+    class GarbageRetryThenOk(_FakeSession):
+        calls = 0
+
+        def get(self, url, params=None, timeout=None):
+            GarbageRetryThenOk.calls += 1
+            if GarbageRetryThenOk.calls == 1:
+                return _FakeResponse(
+                    {}, status_code=429, headers={"Retry-After": "not-a-date"}
+                )
+            return _FakeResponse(_payload())
+
+    monkeypatch.setattr(yahoo.requests, "Session", GarbageRetryThenOk)
+
+    quote, history = yahoo._fetch_one_symbol("NVDA")
+
+    assert quote.price == 182.33
+    assert quote.error is None
+    assert sleeps == [2.0]
+    assert history == [180.0, 181.5, 182.33]
+
+
+def test_fetch_one_symbol_rejects_non_finite_price(monkeypatch):
+    """NaN/Inf prices become an error quote with no history."""
+    payload = _payload()
+    payload["chart"]["result"][0]["meta"]["regularMarketPrice"] = float("nan")
+
+    class BadPriceSession(_FakeSession):
+        def get(self, url, params=None, timeout=None):
+            return _FakeResponse(payload)
+
+    monkeypatch.setattr(yahoo.requests, "Session", BadPriceSession)
+
+    quote, history = yahoo._fetch_one_symbol("NVDA")
+
+    assert quote.price is None
+    assert quote.error == "invalid price"
+    assert history == []
+
+
+def test_fetch_one_symbol_rejects_non_finite_change(monkeypatch):
+    """Inf change percentages become an error quote."""
+    payload = _payload()
+    payload["chart"]["result"][0]["meta"]["regularMarketChangePercent"] = float(
+        "-inf"
+    )
+
+    class BadChangeSession(_FakeSession):
+        def get(self, url, params=None, timeout=None):
+            return _FakeResponse(payload)
+
+    monkeypatch.setattr(yahoo.requests, "Session", BadChangeSession)
+
+    quote, history = yahoo._fetch_one_symbol("NVDA")
+
+    assert quote.price is None
+    assert quote.error == "invalid change"
+    assert history == []
+
+
+def test_fetch_one_symbol_drops_non_finite_history(monkeypatch):
+    """Non-finite closes are removed from the returned history list."""
+    payload = _payload()
+    payload["chart"]["result"][0]["indicators"]["quote"][0]["close"] = [
+        180.0,
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        None,
+        182.0,
+    ]
+
+    class BadHistorySession(_FakeSession):
+        def get(self, url, params=None, timeout=None):
+            return _FakeResponse(payload)
+
+    monkeypatch.setattr(yahoo.requests, "Session", BadHistorySession)
+
+    quote, history = yahoo._fetch_one_symbol("NVDA")
+
+    assert quote.price == 182.33
+    assert quote.error is None
+    assert history == [180.0, 182.0]
+
+
+@pytest.mark.asyncio
+async def test_fetch_stock_quotes_custom_symbols_and_delay_only_between(monkeypatch):
+    """Custom symbols are fetched in order with no delay after the last one."""
+    monkeypatch.setattr(yahoo.requests, "Session", _FakeSession)
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(
+        yahoo,
+        "asyncio",
+        SimpleNamespace(sleep=fake_sleep, get_running_loop=asyncio.get_running_loop),
+    )
+
+    quotes, histories = await yahoo.fetch_stock_quotes(
+        symbols=["META", "NVDA", "AMD"], delay_seconds=0.5
+    )
+
+    assert set(quotes) == {"META", "NVDA", "AMD"}
+    assert set(histories) == {"META", "NVDA", "AMD"}
+    assert sleeps == [0.5, 0.5]
+    assert len(_FakeSession.instances) == 3
+
+
+@pytest.mark.asyncio
+async def test_fetch_stock_quotes_empty_symbols_skips_all_sessions(monkeypatch):
+    """An empty stock watchlist makes no request."""
+    monkeypatch.setattr(yahoo.requests, "Session", _FakeSession)
+    quotes, histories = await yahoo.fetch_stock_quotes(symbols=[])
+
+    assert quotes == {}
+    assert histories == {}
+    assert _FakeSession.instances == []
+
+
+@pytest.mark.asyncio
+async def test_fetch_stock_quotes_include_history_false_uses_short_range(monkeypatch):
+    """Non-seeding calls use a short range and return meta-only quotes."""
+    monkeypatch.setattr(yahoo.requests, "Session", _FakeSession)
+    quotes, histories = await yahoo.fetch_stock_quotes(
+        symbols=["NVDA"], include_history=False
+    )
+
+    assert _FakeSession.last_params["range"] == "1d"
+    assert _FakeSession.last_params["interval"] == "5m"
+    assert quotes["NVDA"].price == 182.33
+    assert histories == {}

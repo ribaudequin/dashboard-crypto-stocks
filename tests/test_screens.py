@@ -1,0 +1,271 @@
+"""Tests for screen timing and rebuild serialisation."""
+
+import asyncio
+import time
+
+import pytest
+from textual.app import App
+
+from dashboard.screens import DashboardScreen
+from dashboard.watchlist import (
+    AlertRules,
+    AssetSpec,
+    Watchlist,
+    default_watchlist,
+    load_watchlist,
+)
+
+
+class _FakeStatus:
+    def __init__(self):
+        self.text = ""
+
+    def update(self, content):
+        self.text = content.plain
+
+
+class _FakeService:
+    def __init__(self):
+        self.in_progress = False
+        self.last = None
+        self.refresh_calls = 0
+
+    async def refresh_all(self):
+        self.refresh_calls += 1
+        if self.in_progress:
+            return
+        self.last = time.monotonic()
+
+    def all_quotes(self):
+        return {}
+
+    def get_price_history(self, key, n=None):
+        return []
+
+    def is_cycle_in_progress(self):
+        return self.in_progress
+
+    def last_cycle_end(self):
+        return self.last
+
+
+@pytest.mark.asyncio
+async def test_manual_refresh_resets_countdown():
+    """A completed manual refresh resets next refresh to 60s/last update 0s."""
+    service = _FakeService()
+    service.last = time.monotonic() - 45
+    screen = DashboardScreen(service=service)
+    screen._status = _FakeStatus()
+
+    await screen.action_refresh()
+
+    assert service.refresh_calls == 1
+    assert "next refresh in 60s" in screen._status.text
+    assert "last update 0s ago" in screen._status.text
+
+
+@pytest.mark.asyncio
+async def test_overlapping_manual_refresh_keeps_cycle_state():
+    """A manual refresh skipped during a cycle does not reset the countdown."""
+    service = _FakeService()
+    old_last = time.monotonic() - 45
+    service.last = old_last
+    service.in_progress = True
+    screen = DashboardScreen(service=service)
+    screen._status = _FakeStatus()
+
+    await screen.action_refresh()
+
+    assert service.refresh_calls == 1
+    assert service.last == old_last
+    assert screen._status.text == "⟳ refreshing market data…"
+
+
+@pytest.mark.asyncio
+async def test_request_rebuild_serialises_overlapping_requests():
+    """Overlapping rebuild requests run one at a time."""
+    screen = DashboardScreen(service=object())
+    active = 0
+    max_active = 0
+    calls = 0
+
+    async def fake_rebuild():
+        nonlocal active, max_active, calls
+        active += 1
+        calls += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+
+    screen._rebuild_layout = fake_rebuild
+
+    await asyncio.gather(*(screen._request_rebuild() for _ in range(5)))
+
+    assert max_active == 1
+    assert calls == 5
+
+
+class _HeadlessApp(App):
+    def __init__(self, screen):
+        super().__init__()
+        self._screen = screen
+
+    def on_mount(self):
+        self.push_screen(self._screen)
+
+
+@pytest.mark.asyncio
+async def test_headless_rapid_toggles_and_resize_keep_final_layout():
+    """Rapid c presses + resizes keep all assets and the final layout/width."""
+    service = _FakeService()
+    screen = DashboardScreen(service=service)
+    app = _HeadlessApp(screen)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        assert len(screen._cards) == 13
+
+        await asyncio.gather(
+            screen.action_toggle_layout(),
+            screen.action_toggle_layout(),
+            pilot.resize_terminal(96, 30),
+        )
+        await pilot.pause()
+        assert len(screen._cards) == 13
+
+        await screen.action_toggle_layout()
+        await pilot.resize_terminal(80, 24)
+        await pilot.resize_terminal(140, 40)
+        await pilot.resize_terminal(80, 24)
+        await pilot.pause()
+
+        assert screen._layout == "professional"
+        assert len(screen._cards) == 13
+        assert not screen._rebuild_lock.locked()
+
+
+def _two_plus_three_watchlist() -> Watchlist:
+    return Watchlist(
+        crypto=(
+            AssetSpec("bitcoin", "crypto", "BTX", "Bitcoin Custom"),
+            AssetSpec("solana", "crypto", "LONGTICKER", "Very Long Solana Name Here"),
+        ),
+        stocks=(
+            AssetSpec("AMD", "stock", "AMD", "AMD Custom"),
+            AssetSpec("NVDA", "stock", "NVDX", "Nvidia Custom"),
+            AssetSpec("META", "stock", "META", "Meta Custom"),
+        ),
+        alerts=AlertRules(),
+        source="file",
+    )
+
+
+@pytest.mark.asyncio
+async def test_headless_custom_watchlist_renders_all_layouts_and_widths():
+    """2 crypto + 3 stocks render 5 rows/cards in every layout at 80–140 cols."""
+    service = _FakeService()
+    service.watchlist = _two_plus_three_watchlist()
+    screen = DashboardScreen(service=service)
+    app = _HeadlessApp(screen)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        assert len(screen._cards) == 5
+        assert set(screen._cards) == {"bitcoin", "solana", "AMD", "NVDA", "META"}
+        row = screen._cards["solana"]
+        assert row.spec.ticker == "LONGTICKER"
+        assert row.spec.name == "Very Long Solana Name Here"
+
+        for width in (80, 96, 104, 117, 140):
+            await pilot.resize_terminal(width, 30)
+            await pilot.pause()
+            assert len(screen._cards) == 5
+            total = width - 4
+            assert sum(screen._pro_widths) + 2 * (len(screen._pro_columns) - 1) == total
+
+        await screen.action_toggle_layout()
+        await pilot.pause()
+        assert screen._layout == "compact"
+        assert len(screen._cards) == 5
+        await pilot.resize_terminal(80, 30)
+        await pilot.pause()
+        assert len(screen._cards) == 5
+        await pilot.resize_terminal(140, 30)
+        await pilot.pause()
+        assert len(screen._cards) == 5
+
+        await screen.action_toggle_layout()
+        await pilot.pause()
+        assert screen._layout == "comfortable"
+        assert len(screen._cards) == 5
+        await pilot.resize_terminal(80, 30)
+        await pilot.pause()
+        assert len(screen._cards) == 5
+
+
+class _ReloadFakeService(_FakeService):
+    def __init__(self, watchlist):
+        super().__init__()
+        self.watchlist = watchlist
+        self.set_calls = []
+
+    async def set_watchlist(self, watchlist):
+        self.watchlist = watchlist
+        self.set_calls.append(watchlist)
+
+
+@pytest.mark.asyncio
+async def test_reload_watchlist_applies_valid_file_and_keeps_previous_on_error(tmp_path):
+    """'w' reload swaps the list, rebuilds UI, and rejects invalid files safely."""
+    path = tmp_path / "watchlist.toml"
+    path.write_text(
+        """
+[[crypto]]
+id = "bitcoin"
+symbol = "BTX"
+name = "Bitcoin Custom"
+
+[[stock]]
+symbol = "AMD"
+name = "AMD Custom"
+""".strip(),
+        encoding="utf-8",
+    )
+    service = _ReloadFakeService(default_watchlist())
+    screen = DashboardScreen(service=service, watchlist_path=path)
+    app = _HeadlessApp(screen)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        assert len(screen._cards) == 13
+
+        await screen.action_reload_watchlist()
+        await pilot.pause()
+        assert len(screen._cards) == 2
+        assert service.watchlist.source == "file"
+        assert screen._cards["bitcoin"].spec.ticker == "BTX"
+        assert screen._cards["bitcoin"].spec.name == "Bitcoin Custom"
+        assert screen._cards["AMD"].spec.name == "AMD Custom"
+
+        path.write_text("[[crypto]\nnot toml", encoding="utf-8")
+        previous = service.watchlist
+        await screen.action_reload_watchlist()
+        await pilot.pause()
+        assert service.watchlist is previous
+        assert len(service.set_calls) == 1
+        assert len(screen._cards) == 2
+
+    invalid_watchlist = load_watchlist(path)
+    assert invalid_watchlist.error
+    invalid_screen = DashboardScreen(
+        service=_ReloadFakeService(invalid_watchlist), watchlist_path=path
+    )
+    notices = []
+    invalid_screen.notify = lambda message, **kwargs: notices.append((message, kwargs))
+    invalid_app = _HeadlessApp(invalid_screen)
+    async with invalid_app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        assert invalid_screen._watchlist_error_shown is True
+        assert len(notices) == 1
+        assert "Watchlist:" in notices[0][0]
+        assert len(invalid_screen._cards) == 13

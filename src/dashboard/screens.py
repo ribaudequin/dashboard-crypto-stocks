@@ -4,6 +4,7 @@ import asyncio
 import logging
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 from rich.text import Text
@@ -12,8 +13,9 @@ from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.screen import Screen
 from textual.widgets import Footer, Static
 
-from dashboard.config import COINGECKO_CRYPTO_IDS, REFRESH_INTERVAL_SECONDS, YAHOO_STOCK_SYMBOLS
+from dashboard.config import REFRESH_INTERVAL_SECONDS
 from dashboard.service import DashboardService
+from dashboard.watchlist import AssetSpec, Watchlist, default_watchlist, load_watchlist
 from dashboard.widgets import (
     AssetCard,
     AssetRow,
@@ -23,8 +25,6 @@ from dashboard.widgets import (
     pro_columns_for_width,
 )
 
-CRYPTO_IDS = COINGECKO_CRYPTO_IDS
-STOCK_SYMBOLS = YAHOO_STOCK_SYMBOLS
 
 COLOR_ACCENT = "#22d3ee"
 COLOR_STOCKS = "#38bdf8"
@@ -72,9 +72,15 @@ class DashboardScreen(Screen):
 
     CSS_PATH = "styles.css"
 
-    def __init__(self, service: DashboardService) -> None:
+    def __init__(
+        self,
+        service: DashboardService,
+        watchlist_path: Optional[Path] = None,
+    ) -> None:
         super().__init__()
         self._service = service
+        self._watchlist_path = watchlist_path
+        self._watchlist_error_shown = False
         self._cards: dict[str, object] = {}
         self._clock: Optional[Static] = None
         self._status: Optional[Static] = None
@@ -83,8 +89,15 @@ class DashboardScreen(Screen):
         self._pro_columns: tuple[str, ...] = ()
         self._pro_widths: tuple[int, ...] = ()
         self._cols = 2
+        self._rebuild_lock = asyncio.Lock()
+
+    def _watchlist(self) -> Watchlist:
+        """Return the service watchlist, or built-in defaults for lightweight fakes."""
+        watchlist = getattr(self._service, "watchlist", None)
+        return watchlist if isinstance(watchlist, Watchlist) else default_watchlist()
 
     def compose(self) -> ComposeResult:
+        watchlist = self._watchlist()
         yield Horizontal(
             Static(
                 Text("CRYPTO & STOCKS TERMINAL", style=f"bold {COLOR_ACCENT}"),
@@ -95,13 +108,13 @@ class DashboardScreen(Screen):
         )
         with ScrollableContainer(id="board"):
             yield Static(
-                _section_title("CRYPTOCURRENCIES", COLOR_ACCENT, len(CRYPTO_IDS), plain=True),
+                _section_title("CRYPTOCURRENCIES", COLOR_ACCENT, len(watchlist.crypto), plain=True),
                 classes="section-title",
                 id="crypto-title",
             )
             yield Vertical(id="crypto-section")
             yield Static(
-                _section_title("STOCKS · NASDAQ", COLOR_STOCKS, len(STOCK_SYMBOLS), plain=True),
+                _section_title("STOCKS · NASDAQ", COLOR_STOCKS, len(watchlist.stocks), plain=True),
                 classes="section-title",
                 id="stocks-title",
             )
@@ -114,9 +127,13 @@ class DashboardScreen(Screen):
         self._status = self.query_one("#status-bar", Static)
 
         self._update_mode_texts()
-        await self._rebuild_layout()
+        await self._request_rebuild()
         self._update_clock()
         self._update_status()
+        watchlist = self._watchlist()
+        if watchlist.error and not self._watchlist_error_shown:
+            self._watchlist_error_shown = True
+            self.notify(f"Watchlist: {watchlist.error}", severity="error", timeout=5)
         self.set_interval(1.0, self._tick)
         self._refresh_task = asyncio.create_task(self._auto_refresh_loop())
 
@@ -138,9 +155,9 @@ class DashboardScreen(Screen):
             columns = pro_columns_for_width(width)
             widths = pro_column_widths(columns, width - 4)
             if columns != self._pro_columns or widths != self._pro_widths:
-                await self._rebuild_layout()
+                await self._request_rebuild()
         elif self._layout == LAYOUT_COMPACT and self._columns(width) != self._cols:
-            await self._rebuild_layout()
+            await self._request_rebuild()
 
     async def _auto_refresh_loop(self) -> None:
         """Fetch on startup (loads history) and refresh cards every 60s."""
@@ -161,10 +178,10 @@ class DashboardScreen(Screen):
         available = width if width is not None else self.size.width
         return 3 if available >= COMPACT_THREE_COLUMN_MIN_WIDTH else 2
 
-    def _card_row(self, keys: list[str], *, is_crypto: bool, compact: bool) -> Horizontal:
+    def _card_row(self, specs: list[AssetSpec], *, is_crypto: bool, compact: bool) -> Horizontal:
         cards: list = [
-            AssetCard(key, is_crypto=is_crypto, compact=compact)
-            for key in keys
+            AssetCard(spec.key, is_crypto=is_crypto, compact=compact, spec=spec)
+            for spec in specs
         ]
         while len(cards) < self._cols:
             cards.append(
@@ -172,6 +189,11 @@ class DashboardScreen(Screen):
             )
         classes = "card-row compact" if compact else "card-row"
         return Horizontal(*cards, classes=classes)
+
+    async def _request_rebuild(self) -> None:
+        """Serialise layout rebuilds triggered by toggles or resizes."""
+        async with self._rebuild_lock:
+            await self._rebuild_layout()
 
     async def _rebuild_layout(self) -> None:
         """Rebuild the table rows or card rows for the active layout."""
@@ -184,11 +206,12 @@ class DashboardScreen(Screen):
             self._pro_columns = pro_columns_for_width(self.size.width)
             self._pro_widths = pro_column_widths(self._pro_columns, self.size.width - 4)
 
+        watchlist = self._watchlist()
         sections = (
-            ("crypto-section", CRYPTO_IDS, True),
-            ("stocks-section", STOCK_SYMBOLS, False),
+            ("crypto-section", watchlist.crypto, True),
+            ("stocks-section", watchlist.stocks, False),
         )
-        for section_id, keys, is_crypto in sections:
+        for section_id, specs, is_crypto in sections:
             section = self.query_one(f"#{section_id}", Vertical)
             await section.remove_children()
             if self._layout == LAYOUT_PROFESSIONAL:
@@ -200,17 +223,18 @@ class DashboardScreen(Screen):
                 ]
                 children.extend(
                     AssetRow(
-                        key,
+                        spec.key,
                         is_crypto=is_crypto,
                         columns=self._pro_columns,
                         widths=self._pro_widths,
+                        spec=spec,
                     )
-                    for key in keys
+                    for spec in specs
                 )
             else:
                 children = [
-                    self._card_row(keys[i:i + self._cols], is_crypto=is_crypto, compact=compact)
-                    for i in range(0, len(keys), self._cols)
+                    self._card_row(specs[i:i + self._cols], is_crypto=is_crypto, compact=compact)
+                    for i in range(0, len(specs), self._cols)
                 ]
             await section.mount_all(children)
 
@@ -240,13 +264,14 @@ class DashboardScreen(Screen):
                 style=f"bold {COLOR_ACCENT}",
             )
         )
+        watchlist = self._watchlist()
         crypto_title = self.query_one("#crypto-title", Static)
         crypto_title.update(
-            _section_title("CRYPTOCURRENCIES", COLOR_ACCENT, len(CRYPTO_IDS), plain=plain)
+            _section_title("CRYPTOCURRENCIES", COLOR_ACCENT, len(watchlist.crypto), plain=plain)
         )
         stocks_title = self.query_one("#stocks-title", Static)
         stocks_title.update(
-            _section_title("STOCKS · NASDAQ", COLOR_STOCKS, len(STOCK_SYMBOLS), plain=plain)
+            _section_title("STOCKS · NASDAQ", COLOR_STOCKS, len(watchlist.stocks), plain=plain)
         )
 
     def _update_clock(self) -> None:
@@ -289,12 +314,28 @@ class DashboardScreen(Screen):
         self._update_status()
         self._update_clock()
 
+    async def action_reload_watchlist(self) -> None:
+        """Reload watchlist.toml with 'w'; keep the previous list if invalid."""
+        logger.info("Manual watchlist reload triggered")
+        new_watchlist = load_watchlist(self._watchlist_path)
+        if new_watchlist.error:
+            logger.error("Watchlist reload rejected: %s", new_watchlist.error)
+            self.notify(
+                f"Watchlist: {new_watchlist.error}", severity="error", timeout=5
+            )
+            return
+        await self._service.set_watchlist(new_watchlist)
+        self._update_mode_texts()
+        await self._request_rebuild()
+        self._update_status()
+        self.notify("Watchlist reloaded", timeout=2)
+
     async def action_toggle_layout(self) -> None:
         """Cycle professional table -> compact cards -> icon cards."""
         index = LAYOUT_CYCLE.index(self._layout)
         self._layout = LAYOUT_CYCLE[(index + 1) % len(LAYOUT_CYCLE)]
         self._update_mode_texts()
-        await self._rebuild_layout()
+        await self._request_rebuild()
         self._update_status()
         self.notify(LAYOUT_NOTIFICATIONS[self._layout], timeout=2)
 

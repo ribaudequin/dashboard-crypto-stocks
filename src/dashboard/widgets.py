@@ -15,43 +15,12 @@ from dashboard.analysis import (
     rsi,
     technical_signal,
 )
+from dashboard.config import ASSET_NAMES, ASSET_TICKERS
 from dashboard.logos import LOGO_LINES, asset_accent, logo_lines
+from dashboard.watchlist import AssetSpec, MAX_NAME_LENGTH, MAX_TICKER_LENGTH
 
 # Sparkline characters from lowest to highest
 _SPARKLINE_CHARS = "▁▂▃▄▅▆▇█"
-
-# Display tickers and names per asset key (lowercase keys)
-ASSET_TICKERS = {
-    "bitcoin": "BTC",
-    "ethereum": "ETH",
-    "solana": "SOL",
-    "zcash": "ZEC",
-    "amd": "AMD",
-    "ant": "ANT",
-    "nvda": "NVDA",
-    "tsla": "TSLA",
-    "meta": "META",
-    "spcx": "SPCX",
-    "aapl": "AAPL",
-    "ibm": "IBM",
-    "googl": "GOOGL",
-}
-
-ASSET_NAMES = {
-    "bitcoin": "Bitcoin",
-    "ethereum": "Ethereum",
-    "solana": "Solana",
-    "zcash": "Zcash",
-    "amd": "AMD",
-    "ant": "Anthropic",
-    "nvda": "NVIDIA",
-    "tsla": "Tesla",
-    "meta": "Meta",
-    "spcx": "SpaceX",
-    "aapl": "Apple",
-    "ibm": "IBM",
-    "googl": "Alphabet",
-}
 
 # Palette
 COLOR_UP = "#00ffa3"
@@ -65,6 +34,8 @@ COLOR_OFFLINE = "#ff3b5c"
 
 SPARKLINE_WIDTH = 14
 COMPACT_SPARKLINE_WIDTH = 10
+COMPACT_CARD_HEADER_WIDTH = 16
+COMFORTABLE_CARD_HEADER_WIDTH = 26
 
 SIGNAL_COLORS = {
     SIGNAL_BUY: COLOR_UP,
@@ -135,7 +106,19 @@ def countdown_seconds(elapsed_since_cycle_end: float, interval: float) -> int:
 def ticker_for(key: str) -> str:
     """Return the short ticker label for an asset key."""
     normalized = key.strip().lower()
-    return ASSET_TICKERS.get(normalized, key.upper())
+    return ASSET_TICKERS.get(normalized, key.upper())[:MAX_TICKER_LENGTH]
+
+
+def _display_metadata(key: str, spec: Optional[AssetSpec]) -> tuple[str, str]:
+    """Resolve display (ticker, name): spec first, then built-ins, then fallback."""
+    normalized = key.strip().lower()
+    if spec is not None:
+        ticker = spec.ticker.strip()[:MAX_TICKER_LENGTH] or key.strip().upper()[:MAX_TICKER_LENGTH]
+        name = spec.name.strip()[:MAX_NAME_LENGTH] or ticker
+    else:
+        ticker = ticker_for(normalized)
+        name = ASSET_NAMES.get(normalized, ticker)[:MAX_NAME_LENGTH]
+    return ticker, name
 
 
 def _resample(values: list[float], width: int) -> list[float]:
@@ -214,19 +197,29 @@ def build_card_lines(
     history: list[float],
     *,
     compact: bool = False,
+    spec: Optional[AssetSpec] = None,
 ) -> list[Text]:
     """Build the four text lines that sit beside an asset's logo."""
     normalized = key.strip().lower()
     accent = asset_accent(normalized)
-    ticker = ticker_for(normalized)
-    name = ASSET_NAMES.get(normalized, ticker)
+    ticker, name = _display_metadata(normalized, spec)
     dot, dot_color, tag = _status_marker(quote)
 
     line0 = Text()
+    header_limit = COMPACT_CARD_HEADER_WIDTH if compact else COMFORTABLE_CARD_HEADER_WIDTH
+    prefix = f"{dot} "
+    ticker = ticker[: max(1, header_limit - len(prefix))]
+    name_width = max(0, header_limit - len(prefix) - len(ticker) - 1)
     line0.append(dot, style=dot_color)
     line0.append(" ")
     line0.append(ticker, style=f"bold {accent}")
-    line0.append(f" {name}", style=COLOR_MUTED)
+    if name_width > 0 and name:
+        shown_name = name[:name_width]
+        line0.append(" ")
+        line0.append(shown_name, style=COLOR_MUTED)
+    line0_padding = header_limit - len(line0.plain)
+    if line0_padding > 0:
+        line0.append(" " * line0_padding)
 
     price = quote.price if quote is not None else None
     line1 = Text(format_price(price), style=f"bold {COLOR_TEXT}")
@@ -288,9 +281,10 @@ def build_card_text(
     history: list[float],
     *,
     compact: bool = False,
+    spec: Optional[AssetSpec] = None,
 ) -> Text:
     """Compose the full card renderable: pixel logo + text lines side by side."""
-    text_lines = build_card_lines(key, quote, history, compact=compact)
+    text_lines = build_card_lines(key, quote, history, compact=compact, spec=spec)
     logos = logo_lines(key)
     accent = asset_accent(key)
     card = Text()
@@ -442,12 +436,12 @@ def build_table_row(
     history: list[float],
     columns: tuple[str, ...],
     widths: tuple[int, ...],
+    spec: Optional[AssetSpec] = None,
 ) -> Text:
     """Build one professional table row: no logos, no signal icons."""
     normalized = key.strip().lower()
     accent = asset_accent(normalized)
-    ticker = ticker_for(normalized)
-    name = ASSET_NAMES.get(normalized, ticker)
+    ticker, name = _display_metadata(normalized, spec)
     price = quote.price if quote is not None else None
     percent = quote.change_percent_24h if quote is not None else None
     signal = technical_signal(history)
@@ -459,13 +453,20 @@ def build_table_row(
         if i:
             row.append("  ")
         if column == "asset":
-            row.append("▌ ", style=accent)
-            row.append(ticker, style=f"bold {accent}")
-            row.append(" ")
-            name_width = width - 2 - len(ticker) - 1
-            shown = name[:name_width]
-            row.append(shown, style=accent)
-            row.append(" " * (name_width - len(shown)))
+            shown_ticker = ticker[: max(1, width - 2)]
+            beam = "▌ "
+            if len(beam) + len(shown_ticker) > width:
+                shown_ticker = shown_ticker[: max(0, width - len(beam))]
+            row.append(beam, style=accent)
+            row.append(shown_ticker, style=f"bold {accent}")
+            name_width = max(0, width - 2 - len(shown_ticker) - 1)
+            if name_width > 0 and name:
+                shown = name[:name_width]
+                row.append(" ")
+                row.append(shown, style=accent)
+                row.append(" " * (name_width - len(shown)))
+            else:
+                row.append(" " * max(0, width - 2 - len(shown_ticker)))
         elif column == "price":
             _append_cell(row, format_price(price), width, "right", f"bold {COLOR_TEXT}")
         elif column == "percent":
@@ -520,6 +521,7 @@ class AssetRow(Static):
         is_crypto: bool,
         columns: tuple[str, ...],
         widths: tuple[int, ...],
+        spec: Optional[AssetSpec] = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -527,11 +529,16 @@ class AssetRow(Static):
         self.is_crypto = is_crypto
         self.columns = columns
         self.widths = widths
+        self.spec = spec
         self.add_class("pro-row")
 
     def update_quote(self, quote, history: list[float]) -> None:
         """Update the row with the latest quote and price history."""
-        self.update(build_table_row(self.key, quote, history, self.columns, self.widths))
+        self.update(
+            build_table_row(
+                self.key, quote, history, self.columns, self.widths, spec=self.spec
+            )
+        )
 
 
 class AssetCard(Static):
@@ -549,12 +556,14 @@ class AssetCard(Static):
         *,
         is_crypto: bool,
         compact: bool = False,
+        spec: Optional[AssetSpec] = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
         self.key = key
         self.is_crypto = is_crypto
         self.compact = compact
+        self.spec = spec
         accent = asset_accent(key)
         if compact:
             self.add_class("compact")
@@ -563,11 +572,16 @@ class AssetCard(Static):
             self.styles.border_title_color = accent
             self.styles.border_subtitle_color = COLOR_MUTED
             self.styles.border_subtitle_align = "right"
-            self.border_title = f" {ticker_for(key)} "
+            ticker, _ = _display_metadata(key, spec)
+            self.border_title = f" {ticker} "
 
     def update_quote(self, quote, history: list[float]) -> None:
         """Update the card with the latest quote and price history."""
-        self.update(build_card_text(self.key, quote, history, compact=self.compact))
+        self.update(
+            build_card_text(
+                self.key, quote, history, compact=self.compact, spec=self.spec
+            )
+        )
         if not self.compact:
             self.border_subtitle = format_updated_at(
                 quote.updated_at if quote is not None else None

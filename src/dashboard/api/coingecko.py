@@ -2,10 +2,11 @@
 
 import logging
 from datetime import datetime, timezone
+from typing import Optional, Sequence
 
 from dashboard.api.client import CircuitBreakerOpenError, HttpClient
 from dashboard.config import COINGECKO_CRYPTO_IDS, COINGECKO_VS_CURRENCY
-from dashboard.models import Quote
+from dashboard.models import Quote, finite_floats, to_finite_float
 
 logger = logging.getLogger(__name__)
 
@@ -23,28 +24,37 @@ def _error_quote(crypto_id: str, error: str) -> Quote:
     )
 
 
-def _error_quotes(error: str) -> dict[str, Quote]:
-    return {crypto_id: _error_quote(crypto_id, error) for crypto_id in COINGECKO_CRYPTO_IDS}
+def _error_quotes(ids: Sequence[str], error: str) -> dict[str, Quote]:
+    return {crypto_id: _error_quote(crypto_id, error) for crypto_id in ids}
 
 
 async def fetch_crypto_quotes(
     client: HttpClient,
+    ids: Optional[Sequence[str]] = None,
+    *,
+    include_history: bool = True,
+    now: Optional[datetime] = None,
 ) -> tuple[dict[str, Quote], dict[str, list[float]]]:
-    """Fetch crypto quotes and 7-day sparkline history in one batched call.
+    """Fetch crypto quotes and optionally 7-day sparkline history in one call.
 
     Uses /coins/markets with sparkline=true, which returns the current price,
     the 24h change percentage and up to 168 hourly prices for the last 7 days
-    for every configured coin in a single request.
+    for every requested coin in a single request.
 
-    Returns (quotes, histories) keyed by crypto id (e.g. "bitcoin").
-    On failure, returns quotes with error set and empty histories.
+    `ids=None` uses the built-in defaults. Returns (quotes, histories) keyed
+    by crypto id (e.g. "bitcoin"). On failure, returns error quotes for
+    exactly the requested ids and empty histories.
     """
-    ids_param = ",".join(COINGECKO_CRYPTO_IDS)
+    requested_ids = list(COINGECKO_CRYPTO_IDS if ids is None else ids)
+    if not requested_ids:
+        return {}, {}
+
+    ids_param = ",".join(requested_ids)
     params = {
         "ids": ids_param,
         "vs_currency": COINGECKO_VS_CURRENCY,  # singular on /coins/markets
         "order": "market_cap_desc",
-        "sparkline": "true",
+        "sparkline": "true" if include_history else "false",
         "price_change_percentage": "24h",
     }
 
@@ -52,59 +62,75 @@ async def fetch_crypto_quotes(
         data = await client.get_json("/coins/markets", params=params)
     except CircuitBreakerOpenError as exc:
         logger.error("CoinGecko circuit breaker open: %s", exc)
-        return _error_quotes(str(exc)), {}
+        return _error_quotes(requested_ids, str(exc)), {}
     except Exception as exc:  # noqa: BLE001
         logger.error("CoinGecko request failed: %s", exc)
-        return _error_quotes(str(exc)), {}
+        return _error_quotes(requested_ids, str(exc)), {}
 
-    # Parse response inside try to catch malformed responses
-    try:
-        if not isinstance(data, list):
-            raise ValueError(f"Unexpected response type: {type(data).__name__}")
+    if not isinstance(data, list):
+        logger.error(
+            "CoinGecko response parsing failed: unexpected type %s",
+            type(data).__name__,
+        )
+        return _error_quotes(
+            requested_ids, f"Parse error: unexpected response type {type(data).__name__}"
+        ), {}
 
-        by_id: dict[str, dict] = {}
-        for entry in data:
-            if isinstance(entry, dict) and entry.get("id") in COINGECKO_CRYPTO_IDS:
-                by_id[entry["id"]] = entry
+    requested_set = set(requested_ids)
+    by_id: dict[str, dict] = {}
+    for entry in data:
+        if (
+            isinstance(entry, dict)
+            and isinstance(entry.get("id"), str)
+            and entry["id"] in requested_set
+        ):
+            by_id[entry["id"]] = entry
 
-        quotes: dict[str, Quote] = {}
-        histories: dict[str, list[float]] = {}
-        now = datetime.now(timezone.utc)
+    quotes: dict[str, Quote] = {}
+    histories: dict[str, list[float]] = {}
+    timestamp = now or datetime.now(timezone.utc)
 
-        for crypto_id in COINGECKO_CRYPTO_IDS:
-            entry = by_id.get(crypto_id)
-            if entry is None:
-                quotes[crypto_id] = _error_quote(crypto_id, "No data returned")
+    for crypto_id in requested_ids:
+        entry = by_id.get(crypto_id)
+        if entry is None:
+            quotes[crypto_id] = _error_quote(crypto_id, "No data returned")
+            continue
+
+        try:
+            price_raw = entry.get("current_price")
+            price = to_finite_float(price_raw)
+            if price_raw is not None and price is None:
+                quotes[crypto_id] = _error_quote(crypto_id, "invalid price")
                 continue
 
-            price = entry.get("current_price")
-            change_percent_24h = entry.get("price_change_percentage_24h")
-            if change_percent_24h is None:
-                change_percent_24h = entry.get("price_change_percentage_24h_in_currency")
+            change_raw = entry.get("price_change_percentage_24h")
+            if change_raw is None:
+                change_raw = entry.get("price_change_percentage_24h_in_currency")
+            change_percent_24h = to_finite_float(change_raw)
+            if change_raw is not None and change_percent_24h is None:
+                quotes[crypto_id] = _error_quote(crypto_id, "invalid change")
+                continue
 
-            sparkline = entry.get("sparkline_in_7d") or {}
-            raw_prices = sparkline.get("price") if isinstance(sparkline, dict) else None
-            if isinstance(raw_prices, list):
-                histories[crypto_id] = [
-                    float(p) for p in raw_prices if isinstance(p, (int, float))
-                ]
+            if include_history:
+                sparkline = entry.get("sparkline_in_7d")
+                raw_prices = sparkline.get("price") if isinstance(sparkline, dict) else None
+                history = finite_floats(raw_prices)
+                if history:
+                    histories[crypto_id] = history
 
             # change_24h absolute is not provided by /coins/markets.
             quotes[crypto_id] = Quote(
                 symbol=crypto_id.upper(),
                 name=crypto_id.capitalize(),
-                price=float(price) if price is not None else None,
+                price=price,
                 change_24h=None,
-                change_percent_24h=(
-                    float(change_percent_24h) if change_percent_24h is not None else None
-                ),
-                updated_at=now if price is not None else None,
+                change_percent_24h=change_percent_24h,
+                updated_at=timestamp if price is not None else None,
                 source="coingecko",
                 error=None if price is not None else "No price data returned",
             )
-        return quotes, histories
+        except Exception as exc:  # noqa: BLE001 - isolate malformed entries
+            logger.error("CoinGecko parsing failed for %s: %s", crypto_id, exc)
+            quotes[crypto_id] = _error_quote(crypto_id, f"Parse error: {exc}")
 
-    except (ValueError, AttributeError, TypeError) as exc:
-        logger.error("CoinGecko response parsing failed: %s", exc)
-        return _error_quotes(f"Parse error: {exc}"), {}
-
+    return quotes, histories

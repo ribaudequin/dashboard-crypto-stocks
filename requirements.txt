@@ -4,3 +4,4 @@ yfinance==0.2.53
 requests==2.34.2
 pytest==9.2.0
 pytest-asyncio==1.5.0
+tomli>=2.0; python_version < "3.11"

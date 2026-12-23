@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from dashboard.analysis import ema_gap_percent
 from dashboard.logos import asset_accent
 from dashboard.models import Quote
+from dashboard.watchlist import AssetSpec
 from dashboard.screens import (
     LAYOUT_COMPACT,
     LAYOUT_CYCLE,
@@ -268,3 +269,35 @@ def test_pro_row_stock_source_maps_to_yahoo():
     widths = pro_column_widths(columns, 116)
     row = build_table_row("nvda", quote, [1.0, 2.0, 3.0], columns, widths)
     assert "Yahoo" in row.plain
+
+
+def test_table_row_custom_spec_truncates_ticker_and_name_exactly():
+    """Spec metadata wins; overlong ticker/name still keep exact row width."""
+    quote = _quote()
+    spec = AssetSpec(
+        key="bitcoin",
+        kind="crypto",
+        ticker="ABCDEFGHIJK",  # 11 chars - widgets still truncate to 10
+        name="A Very Long Custom Name That Exceeds Limit",
+    )
+    columns = pro_columns_for_width(116)
+    widths = pro_column_widths(columns, 112)
+    row = build_table_row("bitcoin", quote, [1.0, 2.0, 3.0], columns, widths, spec=spec)
+    plain = row.plain
+    assert len(plain) == 112
+    assert "▌ ABCDEFGHIJ" in plain
+    assert "A Very" in plain
+    assert "ABCDEFGHIJK" not in plain
+    assert "Exceeds Limit" not in plain
+
+
+def test_table_row_spec_with_zero_name_width_shows_bar_and_ticker_only():
+    """A narrow asset cell drops the name but still fills the column exactly."""
+    quote = _quote()
+    spec = AssetSpec("bitcoin", "crypto", "LONGTICKER", "Long Name")
+    columns = ("asset", "price")
+    widths = (12, 12)
+    row = build_table_row("bitcoin", quote, [], columns, widths, spec=spec)
+    assert len(row.plain) == 12 + 2 + 12
+    assert row.plain.startswith("▌ LONGTICKER  ")
+    assert "Long" not in row.plain

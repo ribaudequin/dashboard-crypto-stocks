@@ -1,5 +1,6 @@
 """Tests for the DashboardService layer (mocked, no network)."""
 
+import asyncio
 from datetime import datetime, timezone
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from dashboard import service as service_module
 from dashboard.models import Quote
 from dashboard.service import DashboardService
+from dashboard.watchlist import AlertRules, AssetSpec, Watchlist
 
 
 def _make_quote(symbol: str, price: float, change: float) -> Quote:
@@ -92,10 +94,10 @@ async def test_refresh_all_skips_overlapping_cycle():
 @pytest.mark.asyncio
 async def test_refresh_all_records_cycle_end(monkeypatch):
     """A finished cycle records its end time after the start time."""
-    async def fake_crypto(_client):
+    async def fake_crypto(_client, ids=None):
         return {}, {}
 
-    async def fake_stocks(delay_seconds=0.0):
+    async def fake_stocks(symbols=None, delay_seconds=0.0):
         return {}, {}
 
     monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
@@ -117,10 +119,10 @@ async def test_refresh_all_seeds_sparkline_history(monkeypatch):
     crypto_history = [100.0 + i for i in range(168)]
     stock_history = [190.0 + i * 0.1 for i in range(130)]
 
-    async def fake_crypto(_client):
+    async def fake_crypto(_client, ids=None):
         return {"bitcoin": crypto_quote}, {"bitcoin": crypto_history}
 
-    async def fake_stocks(delay_seconds=0.0):
+    async def fake_stocks(symbols=None, delay_seconds=0.0):
         return {"NVDA": stock_quote}, {"NVDA": stock_history}
 
     monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
@@ -200,3 +202,132 @@ def test_quote_is_live_stale_offline():
     )
     assert stale.is_live is False
     assert stale.is_stale is True
+
+
+def _watchlist_with(crypto=(), stocks=()):
+    return Watchlist(
+        crypto=tuple(crypto),
+        stocks=tuple(stocks),
+        alerts=AlertRules(),
+        source="file",
+    )
+
+
+@pytest.mark.asyncio
+async def test_refresh_all_uses_active_watchlist_and_copies_metadata(monkeypatch):
+    """Custom ids/symbols reach the clients; spec ticker/name win on quotes."""
+    captured = {}
+
+    async def fake_crypto(_client, ids=None):
+        captured["ids"] = list(ids)
+        return {"wrapped-bitcoin": _make_quote("OLD", 100.0, 1.0)}, {}
+
+    async def fake_stocks(symbols=None, delay_seconds=0.0):
+        captured["symbols"] = list(symbols)
+        captured["delay"] = delay_seconds
+        return {"NVDA": _make_quote("OLDSTOCK", 200.0, 4.0)}, {}
+
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+
+    watchlist = _watchlist_with(
+        crypto=(AssetSpec("wrapped-bitcoin", "crypto", "WBTC", "Wrapped Bitcoin"),),
+        stocks=(AssetSpec("NVDA", "stock", "NVX", "Nvidia Custom"),),
+    )
+    svc = DashboardService(watchlist=watchlist)
+    await svc.refresh_all()
+
+    assert captured["ids"] == ["wrapped-bitcoin"]
+    assert captured["symbols"] == ["NVDA"]
+    assert captured["delay"] == service_module.YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS
+    assert svc.get_quote("wrapped-bitcoin").symbol == "WBTC"
+    assert svc.get_quote("wrapped-bitcoin").name == "Wrapped Bitcoin"
+    assert svc.get_quote("NVDA").symbol == "NVX"
+    assert svc.get_quote("NVDA").name == "Nvidia Custom"
+
+
+@pytest.mark.asyncio
+async def test_refresh_all_skips_empty_sections(monkeypatch):
+    """An empty section never calls its client (stocks-only and crypto-only)."""
+    calls = []
+
+    async def fake_crypto(_client, ids=None):
+        calls.append(("crypto", list(ids)))
+        return {coin: _make_quote(coin.upper(), 100.0, 1.0) for coin in ids}, {}
+
+    async def fake_stocks(symbols=None, delay_seconds=0.0):
+        calls.append(("stocks", list(symbols)))
+        return {symbol: _make_quote(symbol, 200.0, 2.0) for symbol in symbols}, {}
+
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+
+    crypto_only = DashboardService(
+        watchlist=_watchlist_with(crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),))
+    )
+    await crypto_only.refresh_all()
+    assert calls == [("crypto", ["bitcoin"])]
+    assert crypto_only.get_quote("bitcoin").price == 100.0
+
+    calls.clear()
+    stocks_only = DashboardService(
+        watchlist=_watchlist_with(stocks=(AssetSpec("AMD", "stock", "AMD", "AMD"),))
+    )
+    await stocks_only.refresh_all()
+    assert calls == [("stocks", ["AMD"])]
+    assert stocks_only.get_quote("AMD").price == 200.0
+
+
+@pytest.mark.asyncio
+async def test_set_watchlist_waits_for_cycle_then_prunes_and_refreshes(monkeypatch):
+    """Reload waits for an in-flight cycle, drops removed state, keeps metadata fresh."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+    fetch_ids = []
+
+    async def fake_crypto(_client, ids=None):
+        fetch_ids.append(list(ids))
+        started.set()
+        if len(fetch_ids) == 1:
+            await release.wait()
+        return {coin: _make_quote(coin.upper(), 100.0, 1.0) for coin in ids}, {}
+
+    async def fake_stocks(symbols=None, delay_seconds=0.0):
+        return {}, {}
+
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+
+    old = _watchlist_with(
+        crypto=(
+            AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),
+            AssetSpec("ethereum", "crypto", "ETH", "Ethereum"),
+        )
+    )
+    new = _watchlist_with(
+        crypto=(
+            AssetSpec("bitcoin", "crypto", "BT2", "Bitcoin New"),
+            AssetSpec("solana", "crypto", "SOL", "Solana"),
+        )
+    )
+    svc = DashboardService(watchlist=old)
+    svc._update_asset("ethereum", _make_quote("ETH", 3000.0, 10.0))
+    svc._update_asset("bitcoin", _make_quote("BTC", 50000.0, 100.0))
+
+    cycle = asyncio.create_task(svc.refresh_all())
+    await started.wait()
+    swap = asyncio.create_task(svc.set_watchlist(new))
+    await asyncio.sleep(0.01)
+
+    assert not swap.done()
+    assert svc.watchlist is old
+
+    release.set()
+    await asyncio.gather(cycle, swap)
+
+    assert svc.watchlist is new
+    assert fetch_ids == [["bitcoin", "ethereum"], ["bitcoin", "solana"]]
+    assert svc.get_quote("ethereum") is None
+    assert svc.get_quote("solana").name == "Solana"
+    assert svc.get_quote("bitcoin").symbol == "BT2"
+    assert svc.get_quote("bitcoin").name == "Bitcoin New"

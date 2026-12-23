@@ -18,6 +18,7 @@ from dashboard.config import (
     YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS,
 )
 from dashboard.models import Quote
+from dashboard.watchlist import AssetSpec, Watchlist, default_watchlist
 
 MAX_PRICE_HISTORY = 60  # keep last 60 price samples per asset
 SEED_HISTORY_POINTS = 20  # historical points kept for the sparkline
@@ -59,10 +60,35 @@ def _downsample(values: list[float], target: int) -> list[float]:
 class DashboardService:
     """Orchestrates data refresh across CoinGecko and Yahoo Finance."""
 
-    def __init__(self) -> None:
+    def __init__(self, watchlist: Optional[Watchlist] = None) -> None:
         self._state = ServiceState()
         self._lock = asyncio.Lock()
         self._http_client = None  # set in start()
+        self._watchlist = watchlist or default_watchlist()
+        self._cycle_done = asyncio.Event()
+        self._cycle_done.set()
+
+    @property
+    def watchlist(self) -> Watchlist:
+        """Return the active watchlist."""
+        return self._watchlist
+
+    def _apply_spec_metadata(self, spec: Optional[AssetSpec], quote: Quote) -> Quote:
+        """Copy display ticker/name from the watchlist onto a quote."""
+        if spec is None:
+            return quote
+        if quote.symbol == spec.ticker and quote.name == spec.name:
+            return quote
+        return Quote(
+            symbol=spec.ticker,
+            name=spec.name,
+            price=quote.price,
+            change_24h=quote.change_24h,
+            change_percent_24h=quote.change_percent_24h,
+            updated_at=quote.updated_at,
+            source=quote.source,
+            error=quote.error,
+        )
 
     async def start(self) -> None:
         """Initialise the HTTP client."""
@@ -95,25 +121,41 @@ class DashboardService:
                 return
             self._state._cycle_in_progress = True
             self._state._last_cycle_start = time.monotonic()
+            self._cycle_done.clear()
 
         try:
             # Watchdog: abort if cycle takes too long
             async with asyncio.timeout(REFRESH_CYCLE_TIMEOUT_SECONDS):
+                watchlist = self._watchlist
+                specs_by_key = {spec.key: spec for spec in watchlist.all_specs()}
+
                 # Crypto — single batched call with 7-day sparkline history
-                logger.info("Fetching crypto quotes")
-                crypto_quotes, crypto_history = await fetch_crypto_quotes(self._http_client)
-                for crypto_id, quote in crypto_quotes.items():
-                    self._update_asset(
-                        crypto_id, quote, history=crypto_history.get(crypto_id)
+                if watchlist.crypto:
+                    logger.info("Fetching crypto quotes")
+                    crypto_quotes, crypto_history = await fetch_crypto_quotes(
+                        self._http_client,
+                        ids=[spec.key for spec in watchlist.crypto],
                     )
+                    for crypto_id, quote in crypto_quotes.items():
+                        self._update_asset(
+                            crypto_id,
+                            self._apply_spec_metadata(specs_by_key.get(crypto_id), quote),
+                            history=crypto_history.get(crypto_id),
+                        )
 
                 # Stocks — sequential via run_in_executor inside fetch_stock_quotes
-                logger.info("Fetching stock quotes")
-                stock_quotes, stock_history = await fetch_stock_quotes(
-                    delay_seconds=YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS
-                )
-                for symbol, quote in stock_quotes.items():
-                    self._update_asset(symbol, quote, history=stock_history.get(symbol))
+                if watchlist.stocks:
+                    logger.info("Fetching stock quotes")
+                    stock_quotes, stock_history = await fetch_stock_quotes(
+                        symbols=[spec.key for spec in watchlist.stocks],
+                        delay_seconds=YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS,
+                    )
+                    for symbol, quote in stock_quotes.items():
+                        self._update_asset(
+                            symbol,
+                            self._apply_spec_metadata(specs_by_key.get(symbol), quote),
+                            history=stock_history.get(symbol),
+                        )
         except asyncio.TimeoutError:
             logger.error("Refresh cycle timed out after %ds", REFRESH_CYCLE_TIMEOUT_SECONDS)
         except Exception as exc:  # noqa: BLE001
@@ -122,6 +164,33 @@ class DashboardService:
             async with self._lock:
                 self._state._cycle_in_progress = False
                 self._state._last_cycle_end = time.monotonic()
+                self._cycle_done.set()
+
+    async def set_watchlist(self, watchlist: Watchlist) -> None:
+        """Swap the watchlist after any in-flight cycle, prune removed assets, refresh.
+
+        DB history is owned by Phase 3; here only in-memory state for removed
+        keys is dropped. Kept assets receive the new display metadata and all
+        active assets are refreshed immediately.
+        """
+        while True:
+            async with self._lock:
+                if not self._state._cycle_in_progress:
+                    self._watchlist = watchlist
+                    specs_by_key = {spec.key: spec for spec in watchlist.all_specs()}
+                    self._state.assets = {
+                        key: state
+                        for key, state in self._state.assets.items()
+                        if key in specs_by_key
+                    }
+                    for key, state in self._state.assets.items():
+                        state.quote = self._apply_spec_metadata(
+                            specs_by_key[key], state.quote
+                        )
+                    break
+                done = self._cycle_done
+            await done.wait()
+        await self.refresh_all()
 
     def _update_asset(
         self,

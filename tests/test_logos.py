@@ -2,9 +2,10 @@
 
 from datetime import datetime, timezone
 
-from dashboard.logos import ASSET_ACCENTS, LOGO_LINES, LOGO_WIDTH, logo_lines
+from dashboard.logos import ASSET_ACCENTS, LOGO_LINES, LOGO_WIDTH, asset_accent, logo_lines
 from dashboard.models import Quote
-from dashboard.widgets import build_card_text
+from dashboard.watchlist import AssetSpec
+from dashboard.widgets import build_card_lines, build_card_text
 
 
 def test_every_asset_has_a_logo():
@@ -126,3 +127,40 @@ def test_compact_card_fits_104_columns_with_worst_case_text():
     lines = build_card_text("bitcoin", quote, history, compact=True).plain.splitlines()
     assert "▼ VENDA" in lines[2]
     assert all(len(line) <= 31 for line in lines)
+
+
+def test_card_uses_custom_spec_and_limits_header_widths():
+    """Custom ticker/name propagate to cards; line 0 respects card limits."""
+    quote = Quote(
+        symbol="BTX",
+        name="Bitcoin Custom",
+        price=50000.0,
+        change_24h=1000.0,
+        change_percent_24h=2.0,
+        updated_at=datetime.now(timezone.utc),
+        source="test",
+    )
+    spec = AssetSpec(
+        "bitcoin",
+        "crypto",
+        "LONGTICKER",
+        "A Name That Is Much Longer Than The Header Allows",
+    )
+    compact_lines = build_card_lines("bitcoin", quote, [], compact=True, spec=spec)
+    comfortable_lines = build_card_lines("bitcoin", quote, [], compact=False, spec=spec)
+    assert len(compact_lines[0].plain) == 16
+    assert len(comfortable_lines[0].plain) == 26
+    assert "LONGTICKER" in compact_lines[0].plain
+    assert "A N" in compact_lines[0].plain
+    assert "A Name That I" in comfortable_lines[0].plain
+
+    compact = build_card_text("bitcoin", quote, [], compact=True, spec=spec).plain
+    comfortable = build_card_text("bitcoin", quote, [], compact=False, spec=spec).plain
+    assert "LONGTICKER" in compact
+    assert "LONGTICKER" in comfortable
+    assert "A Name That Is Much Longer" not in comfortable
+
+
+def test_unknown_asset_gets_generic_accent():
+    """Unknown keys use the generic fallback accent colour."""
+    assert asset_accent("NOT-LISTED") == "#64748b"

@@ -1,11 +1,12 @@
 # Crypto & Stocks Terminal Dashboard
 
-A visually striking terminal (TUI) dashboard showing live prices for 4 cryptocurrencies and 9 stocks, built with Python + Textual.
+A visually striking terminal (TUI) dashboard showing live prices for a configurable watchlist of cryptocurrencies and stocks, built with Python + Textual. Built-in defaults are 4 cryptocurrencies and 9 stocks.
 
 ## Features
 
-- **Cryptocurrencies:** Bitcoin, Ethereum, Solana, Zcash (via CoinGecko, free, no API key)
-- **Stocks:** AMD, ANT, NVDA, TSLA, META, SPCX, AAPL, IBM, GOOGL (via Yahoo Finance, free, no API key)
+- **Configurable watchlist:** edit a TOML file to choose assets, order, display tickers and names; missing file uses built-in defaults (Bitcoin, Ethereum, Solana, Zcash; AMD, ANT, NVDA, TSLA, META, SPCX, AAPL, IBM, GOOGL)
+- **Cryptocurrencies:** via CoinGecko, free, no API key
+- **Stocks:** via Yahoo Finance, free, no API key
 - **Neon trading-floor UI:** dark theme, brand-coloured assets, 8-bit pixel-art logos (half-block characters), sparkline mini-charts, live clock and refresh countdown
 - **Three layouts, cycled with `c`:**
   - **Professional table (default):** no icons or logos — one dense line per asset filling the full terminal width (extra space shared by columns), with a coloured bar, coloured ticker/name, right-aligned values, price, 24h %, signal, RSI, EMA gap % (EMA 9 vs EMA 21), sparkline, source, updated time and status (columns adapt to terminal width)
@@ -54,11 +55,44 @@ python -m dashboard
 |-----|--------|
 | `r` | Manual refresh |
 | `c` | Cycle layout (professional table / compact / icon cards) |
+| `w` | Reload watchlist from TOML |
 | `q` or `Ctrl+C` | Quit |
 
 The dashboard auto-refreshes every 60 seconds. Press `r` to force an immediate refresh.
 
 Logs are written to `~/.local/state/dashboard-crypto-stocks/dashboard.log` (or `$XDG_STATE_HOME/dashboard-crypto-stocks/dashboard.log`), never to the terminal, so they do not draw over the interface.
+
+## Watchlist configuration
+
+The watchlist lives at `$XDG_CONFIG_HOME/dashboard-crypto-stocks/watchlist.toml` (default `~/.config/dashboard-crypto-stocks/watchlist.toml`). The file is never created automatically: if it is missing, the built-in 4 crypto + 9 stock list is used. Press `w` to reload after editing; an invalid file keeps the previous watchlist and shows a notice.
+
+```toml
+[[crypto]]
+id = "bitcoin"          # required CoinGecko id (normalised lowercase)
+symbol = "BTC"          # optional display ticker, max 10 chars
+name = "Bitcoin"        # optional display name, max 30 chars
+
+[[stock]]
+symbol = "AMD"          # required Yahoo Finance symbol (normalised uppercase)
+name = "AMD"            # optional display name, max 30 chars
+
+[alerts]
+cooldown_minutes = 15
+percent_change_abs = 5.0
+rsi_high = 70
+rsi_low = 30
+signal_change = true
+ema_cross = true
+first_cycle_baseline = true
+baseline_max_age_hours = 24
+
+[[alerts.asset]]
+asset = "bitcoin"       # must match a watchlist key (case-insensitive)
+price_above = 100000
+price_below = 90000
+```
+
+Rules: asset keys are unique case-insensitively across crypto and stocks; one section may be empty, but both empty is invalid; unknown alert asset references and invalid ticker/name/alert values invalidate the file. Omit `[alerts]` to use the defaults above.
 
 ## Project Structure
 
@@ -71,7 +105,8 @@ dashboard-crypto-stocks/
 │   └── dashboard/
 │       ├── __main__.py     # Entry point
 │       ├── main.py         # Textual App bootstrap
-│       ├── config.py       # Centralised configuration
+│       ├── config.py       # Centralised configuration and default metadata
+│       ├── watchlist.py    # TOML watchlist loading, validation, display metadata
 │       ├── models.py       # Data models for quotes
 │       ├── api/
 │       │   ├── client.py   # Base async HTTP client (retry, circuit breaker)
@@ -91,8 +126,8 @@ dashboard-crypto-stocks/
 
 ## Rate Limits
 
-- **CoinGecko:** single batched call for all 4 cryptos per refresh cycle
-- **Yahoo Finance:** symbols fetched sequentially with 2s delay between each
+- **CoinGecko:** single batched call for all configured cryptos per refresh cycle
+- **Yahoo Finance:** configured symbols fetched sequentially with a delay between each (none after the last)
 - **Refresh cycle:** 60 seconds; if a cycle takes longer than 60s, the next is skipped
 
 ## Testing

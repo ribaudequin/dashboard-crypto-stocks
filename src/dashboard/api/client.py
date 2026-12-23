@@ -2,13 +2,53 @@
 
 import asyncio
 import logging
+import math
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Optional
 
 import httpx
 
 logger = logging.getLogger(__name__)
+
+MAX_RETRY_AFTER_SECONDS = 300.0
+
+
+def parse_retry_after(
+    value: Optional[str], now: Optional[datetime] = None
+) -> Optional[float]:
+    """Parse a Retry-After header into delay seconds.
+
+    Supports numeric seconds and HTTP-date values. Returns None for missing,
+    negative, non-finite or unparseable values so callers fall back to normal
+    exponential backoff. Delays are capped at MAX_RETRY_AFTER_SECONDS.
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+
+    try:
+        seconds = float(text)
+    except ValueError:
+        pass
+    else:
+        if not math.isfinite(seconds) or seconds < 0:
+            return None
+        return min(seconds, MAX_RETRY_AFTER_SECONDS)
+
+    try:
+        retry_at = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if retry_at.tzinfo is None:
+        retry_at = retry_at.replace(tzinfo=timezone.utc)
+    reference = now or datetime.now(timezone.utc)
+    delay = (retry_at - reference).total_seconds()
+    return min(max(delay, 0.0), MAX_RETRY_AFTER_SECONDS)
 
 
 class CircuitBreakerOpenError(Exception):
@@ -124,8 +164,14 @@ class HttpClient:
 
                 # 429: respect Retry-After header if present
                 if status == 429:
-                    retry_after = exc.response.headers.get("Retry-After")
-                    wait = float(retry_after) if retry_after else self._backoff_base * (2 ** attempt)
+                    retry_after = parse_retry_after(
+                        exc.response.headers.get("Retry-After")
+                    )
+                    wait = (
+                        retry_after
+                        if retry_after is not None
+                        else self._backoff_base * (2 ** attempt)
+                    )
                     logger.warning(
                         "HTTP 429 for %s%s — waiting %.1fs (attempt %d/%d)",
                         self._base_url, path, wait, attempt + 1, self._max_retries + 1,

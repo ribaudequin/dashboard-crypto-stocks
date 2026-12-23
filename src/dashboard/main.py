@@ -12,6 +12,7 @@ from textual.binding import Binding
 
 from dashboard.screens import DashboardScreen
 from dashboard.service import DashboardService
+from dashboard.watchlist import load_watchlist
 
 LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 LOG_MAX_BYTES = 1_000_000
@@ -67,12 +68,13 @@ class DashboardApp(App):
     BINDINGS = [
         Binding("r", "refresh", "Refresh", show=True),
         Binding("c", "toggle_layout", "Layout", show=True),
+        Binding("w", "reload_watchlist", "Watchlist", show=True),
         Binding("q", "quit", "Quit", show=True),
     ]
 
     def __init__(self) -> None:
         super().__init__()
-        self._service = DashboardService()
+        self._service = DashboardService(watchlist=load_watchlist())
 
     async def on_mount(self) -> None:
         await self._service.start()
@@ -92,6 +94,12 @@ class DashboardApp(App):
         screen = self.screen
         if screen is not None and hasattr(screen, "action_toggle_layout"):
             await screen.action_toggle_layout()
+
+    async def action_reload_watchlist(self) -> None:
+        """Reload watchlist.toml via keybinding 'w'."""
+        screen = self.screen
+        if screen is not None and hasattr(screen, "action_reload_watchlist"):
+            await screen.action_reload_watchlist()
 
     def action_quit(self) -> None:
         """Quit the application via keybinding 'q'."""
