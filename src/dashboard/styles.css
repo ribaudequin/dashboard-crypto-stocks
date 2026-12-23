@@ -30,7 +30,7 @@ Screen {
     margin: 0 0 0 1;
 }
 
-.card-section {
+Vertical {
     height: auto;
 }
 
@@ -45,6 +45,18 @@ AssetCard {
     margin: 0 1 1 0;
     background: #0b1220;
     color: #e2e8f0;
+}
+
+/* Compact layout: short cards, left accent bar instead of full border */
+.card-row.compact {
+    height: 5;
+}
+
+AssetCard.compact {
+    height: 4;
+    padding: 0 1;
+    margin: 0 1 1 0;
+    background: #0b1220;
 }
 
 .card-spacer {

@@ -6,6 +6,7 @@ SUMMARY.md
 AGENTS.md
 PLAN-*.md
 MEMORY-ARCHIVE.md
+MEMORY/
 
 # Python
 __pycache__/

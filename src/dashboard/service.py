@@ -43,6 +43,7 @@ class ServiceState:
 
     assets: dict[str, AssetState] = field(default_factory=dict)
     _last_cycle_start: Optional[float] = None
+    _last_cycle_end: Optional[float] = None
     _cycle_in_progress: bool = False
     _auto_refresh_task: Optional[asyncio.Task] = None
 
@@ -111,6 +112,7 @@ class DashboardService:
         finally:
             async with self._lock:
                 self._state._cycle_in_progress = False
+                self._state._last_cycle_end = time.monotonic()
 
     def _update_asset(self, key: str, quote: Quote) -> None:
         """Update or create asset state, keeping last known value on failure."""
@@ -178,6 +180,10 @@ class DashboardService:
     def last_cycle_start(self) -> Optional[float]:
         """Monotonic timestamp of the last cycle start, if any."""
         return self._state._last_cycle_start
+
+    def last_cycle_end(self) -> Optional[float]:
+        """Monotonic timestamp of when the last cycle finished, if any."""
+        return self._state._last_cycle_end
 
     async def start_auto_refresh(self, interval_seconds: float = REFRESH_INTERVAL_SECONDS) -> None:
         """Start a background auto-refresh loop at the given interval."""

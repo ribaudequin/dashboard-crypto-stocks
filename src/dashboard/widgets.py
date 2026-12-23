@@ -1,5 +1,6 @@
 """Reusable widgets and formatting helpers for the dashboard UI."""
 
+import math
 from datetime import datetime
 from typing import Optional
 
@@ -55,6 +56,7 @@ COLOR_STALE = "#ffd166"
 COLOR_OFFLINE = "#ff3b5c"
 
 SPARKLINE_WIDTH = 14
+COMPACT_SPARKLINE_WIDTH = 10
 
 
 def format_price(price: Optional[float]) -> str:
@@ -103,6 +105,17 @@ def format_updated_at(updated_at: Optional[datetime]) -> str:
     if updated_at is None:
         return "—"
     return updated_at.strftime("%H:%M:%S")
+
+
+def format_time_short(updated_at: Optional[datetime]) -> str:
+    if updated_at is None:
+        return "—"
+    return updated_at.strftime("%H:%M")
+
+
+def countdown_seconds(elapsed_since_cycle_end: float, interval: float) -> int:
+    """Seconds left until the next auto-refresh, never below 1."""
+    return max(1, math.ceil(interval - elapsed_since_cycle_end))
 
 
 def ticker_for(key: str) -> str:
@@ -182,7 +195,13 @@ def _status_marker(quote: Optional["Quote"]) -> tuple[str, str, str]:
     return "●", COLOR_LIVE, ""
 
 
-def build_card_lines(key: str, quote, history: list[float]) -> list[Text]:
+def build_card_lines(
+    key: str,
+    quote,
+    history: list[float],
+    *,
+    compact: bool = False,
+) -> list[Text]:
     """Build the four text lines that sit beside an asset's logo."""
     normalized = key.strip().lower()
     accent = asset_accent(normalized)
@@ -214,20 +233,36 @@ def build_card_lines(key: str, quote, history: list[float]) -> list[Text]:
     if tag:
         line2.append(tag, style=dot_color)
 
-    spark = render_sparkline(history, width=SPARKLINE_WIDTH)
-    line3 = Text(spark, style=spark_color(history))
+    if compact:
+        spark = render_sparkline(history, width=COMPACT_SPARKLINE_WIDTH)
+        line3 = Text(spark, style=spark_color(history))
+        if quote is not None and quote.updated_at is not None:
+            line3.append(" ")
+            line3.append(format_time_short(quote.updated_at), style=COLOR_MUTED)
+    else:
+        spark = render_sparkline(history, width=SPARKLINE_WIDTH)
+        line3 = Text(spark, style=spark_color(history))
 
     return [line0, line1, line2, line3]
 
 
-def build_card_text(key: str, quote, history: list[float]) -> Text:
+def build_card_text(
+    key: str,
+    quote,
+    history: list[float],
+    *,
+    compact: bool = False,
+) -> Text:
     """Compose the full card renderable: pixel logo + text lines side by side."""
-    text_lines = build_card_lines(key, quote, history)
+    text_lines = build_card_lines(key, quote, history, compact=compact)
     logos = logo_lines(key)
+    accent = asset_accent(key)
     card = Text()
     for i in range(LOGO_LINES):
         if i:
             card.append("\n")
+        if compact:
+            card.append("▌ ", style=accent)
         card.append_text(logos[i])
         card.append("  ")
         card.append_text(text_lines[i])
@@ -235,22 +270,40 @@ def build_card_text(key: str, quote, history: list[float]) -> Text:
 
 
 class AssetCard(Static):
-    """A bordered card showing one asset's pixel logo, price and sparkline."""
+    """A card showing one asset's pixel logo, price and sparkline.
 
-    def __init__(self, key: str, *, is_crypto: bool, **kwargs) -> None:
+    Comfortable mode: rounded border in the asset's brand colour, ticker in the
+    border title, timestamp in the border subtitle.
+    Compact mode: shorter card with a coloured accent bar on the left, so three
+    cards fit per row and every asset fits on one screen.
+    """
+
+    def __init__(
+        self,
+        key: str,
+        *,
+        is_crypto: bool,
+        compact: bool = False,
+        **kwargs,
+    ) -> None:
         super().__init__(**kwargs)
         self.key = key
         self.is_crypto = is_crypto
+        self.compact = compact
         accent = asset_accent(key)
-        self.styles.border = ("round", accent)
-        self.styles.border_title_color = accent
-        self.styles.border_subtitle_color = COLOR_MUTED
-        self.styles.border_subtitle_align = "right"
-        self.border_title = f" {ticker_for(key)} "
+        if compact:
+            self.add_class("compact")
+        else:
+            self.styles.border = ("round", accent)
+            self.styles.border_title_color = accent
+            self.styles.border_subtitle_color = COLOR_MUTED
+            self.styles.border_subtitle_align = "right"
+            self.border_title = f" {ticker_for(key)} "
 
     def update_quote(self, quote, history: list[float]) -> None:
         """Update the card with the latest quote and price history."""
-        self.update(build_card_text(self.key, quote, history))
-        self.border_subtitle = format_updated_at(
-            quote.updated_at if quote is not None else None
-        )
+        self.update(build_card_text(self.key, quote, history, compact=self.compact))
+        if not self.compact:
+            self.border_subtitle = format_updated_at(
+                quote.updated_at if quote is not None else None
+            )

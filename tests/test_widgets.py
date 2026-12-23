@@ -1,6 +1,12 @@
 """Tests for dashboard widgets (sparkline, formatting)."""
 
-from dashboard.widgets import render_sparkline, sparkline_style, format_price, format_change
+from dashboard.widgets import (
+    render_sparkline,
+    sparkline_style,
+    format_price,
+    format_change,
+    countdown_seconds,
+)
 
 
 def test_render_sparkline_flat():
@@ -78,3 +84,12 @@ def test_format_change_positive():
 def test_format_change_negative():
     """Negative change shows minus sign."""
     assert format_change(-5.0, -1.2) == "-5.00 (-1.20%)"
+
+
+def test_countdown_never_shows_zero():
+    """Countdown stays at 1s or more, even after a slow or overdue cycle."""
+    assert countdown_seconds(0.0, 60) == 60
+    assert countdown_seconds(17.4, 60) == 43
+    assert countdown_seconds(59.2, 60) == 1
+    assert countdown_seconds(70.0, 60) == 1
+    assert countdown_seconds(0.05, 60) == 60

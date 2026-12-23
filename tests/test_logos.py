@@ -52,3 +52,22 @@ def test_build_card_text_without_quote():
     assert len(lines) == LOGO_LINES
     assert "N/D" in lines[1]
     assert "—" in lines[2]
+
+
+def test_build_card_text_compact_has_accent_bar_and_short_time():
+    """Compact cards keep 4 lines, add the accent bar and a short clock."""
+    quote = Quote(
+        symbol="BTC",
+        name="Bitcoin",
+        price=50000.0,
+        change_24h=1000.0,
+        change_percent_24h=2.0,
+        updated_at=datetime.now(timezone.utc),
+        source="test",
+    )
+    lines = build_card_text("bitcoin", quote, [1.0, 2.0, 3.0], compact=True).plain.splitlines()
+    assert len(lines) == LOGO_LINES
+    assert all(line.startswith("▌ ") for line in lines)
+    assert "$50,000.00" in lines[1]
+    assert "+2.00%" in lines[2]
+    assert lines[3].strip().endswith(quote.updated_at.strftime("%H:%M"))

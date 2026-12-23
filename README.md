@@ -7,6 +7,7 @@ A visually striking terminal (TUI) dashboard showing live prices for 4 cryptocur
 - **Cryptocurrencies:** Bitcoin, Ethereum, Solana, Zcash (via CoinGecko, free, no API key)
 - **Stocks:** AMD, ANT, NVDA, TSLA, META, SPCX, AAPL, IBM, GOOGL (via Yahoo Finance, free, no API key)
 - **Neon trading-floor UI:** dark theme, brand-coloured asset cards, 8-bit pixel-art logos (half-block characters), sparkline mini-charts, live clock and refresh countdown
+- **Two layouts:** comfortable cards (2 columns, default) or compact cards (3 columns, all 13 assets fit on one screen) — toggle with `c`
 - **Auto-refresh:** every 60 seconds, respecting free API rate limits (sequential, batched calls)
 - **Graceful degradation:** last known value kept when an API fails; per-asset error state
 - **Non-blocking:** network I/O runs outside the Textual event loop — UI never freezes
@@ -46,9 +47,12 @@ python -m dashboard
 | Key | Action |
 |-----|--------|
 | `r` | Manual refresh |
+| `c` | Toggle layout (comfortable / compact) |
 | `q` or `Ctrl+C` | Quit |
 
 The dashboard auto-refreshes every 60 seconds. Press `r` to force an immediate refresh.
+
+Logs are written to `~/.local/state/dashboard-crypto-stocks/dashboard.log` (or `$XDG_STATE_HOME/dashboard-crypto-stocks/dashboard.log`), never to the terminal, so they do not draw over the interface.
 
 ## Project Structure
 
@@ -69,7 +73,7 @@ dashboard-crypto-stocks/
 │       │   └── yfinance.py # Yahoo Finance chart API client
 │       ├── service.py      # Refresh orchestration, cache, error state
 │       ├── logos.py        # 8-bit pixel-art logos + brand accent colours
-│       ├── widgets.py      # Reusable widgets (asset cards, price format, sparklines)
+│       ├── widgets.py      # Reusable widgets (asset cards, price format, sparklines, compact mode)
 │       ├── screens.py      # Main dashboard screen layout
 │       └── styles.css      # Neon theme CSS
 └── tests/

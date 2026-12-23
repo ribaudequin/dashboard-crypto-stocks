@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from dashboard import service as service_module
 from dashboard.models import Quote
 from dashboard.service import DashboardService
 
@@ -88,6 +89,26 @@ async def test_refresh_all_skips_overlapping_cycle():
 
     # Cycle should still be in progress (we didn't actually fetch)
     assert service.is_cycle_in_progress() is True
+
+
+@pytest.mark.asyncio
+async def test_refresh_all_records_cycle_end(monkeypatch):
+    """A finished cycle records its end time after the start time."""
+    async def fake_crypto(_client):
+        return {}
+
+    async def fake_stocks(delay_seconds=0.0):
+        return {}
+
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+
+    svc = DashboardService()
+    assert svc.last_cycle_end() is None
+    await svc.refresh_all()
+    assert svc.last_cycle_end() is not None
+    assert svc.last_cycle_end() >= svc.last_cycle_start()
+    assert svc.is_cycle_in_progress() is False
 
 
 @pytest.mark.asyncio
