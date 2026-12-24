@@ -122,11 +122,11 @@ class DashboardApp(App):
         self._run_screen_action("action_select_previous")
 
     def action_toggle_detail(self) -> None:
-        """Open or close the detail panel via Enter."""
+        """Open or close the detail view via Enter."""
         self._run_screen_action("action_toggle_detail")
 
     def action_close_detail(self) -> None:
-        """Close the detail panel via Escape."""
+        """Close the detail view via Escape."""
         self._run_screen_action("action_close_detail")
 
     def action_quit(self) -> None:

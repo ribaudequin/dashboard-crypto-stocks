@@ -73,7 +73,7 @@ class ServiceState:
 
 @dataclass(frozen=True)
 class DetailData:
-    """Detail panel payload for one asset."""
+    """Detail view payload for one asset."""
 
     spec: Optional[AssetSpec]
     quote: Optional[Quote]

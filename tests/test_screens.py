@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 from textual.app import App
+from textual.containers import Vertical
 from textual.widgets import Footer, Static
 
 from dashboard import main as main_module
@@ -633,59 +634,98 @@ class _DetailFakeService(_FakeService):
 
 
 @pytest.mark.asyncio
-async def test_headless_detail_panel_toggles_updates_and_resizes():
+async def test_headless_full_screen_detail_updates_and_resizes():
     service = _DetailFakeService()
     screen = DashboardScreen(service=service)
     app = _HeadlessApp(screen)
 
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        panel = screen.query_one("#detail-panel", Static)
-        assert not panel.has_class("open")
-        assert panel.size.height == 0
+        detail = screen.query_one("#asset-detail", Vertical)
+        body = screen.query_one("#detail-body", Static)
+        back = screen.query_one("#detail-back", Static)
+        footer = screen.query_one(Footer)
+        assert not screen.has_class("detail-open")
+        assert detail.size.height == 0
+        assert body.size.height == 0
+        assert footer.size.height == 1
         assert screen.selected_key == "bitcoin"
 
         screen.action_toggle_detail()
         await pilot.pause()
-        assert panel.has_class("open")
-        assert panel.size.height == 10
-        text = panel.renderable.plain
-        assert len(text.splitlines()) == 10
+        assert screen.has_class("detail-open")
+        assert detail.size.height == 40
+        assert body.size.height == 39
+        assert footer.size.height == 0
+        assert "Voltar [Esc]" in back.renderable.plain
+        text = body.renderable.plain
+        assert len(text.splitlines()) <= 39
         assert all(len(line) <= 118 for line in text.splitlines())
         btc_price = service.quotes["bitcoin"].price
         assert f"${btc_price:,.2f}" in text
+        assert "RELATÓRIO DO ATIVO" in text and "GRÁFICO" in text
         assert "Vol. 24h" in text and "Máx/Mín 24h" in text
 
-        # Selection change updates the open panel.
         screen.action_select_next()
         await pilot.pause()
         assert screen.selected_key == "NVDA"
-        text = panel.renderable.plain
-        assert "NVDA" in text and "NVIDIA" in text
-        assert "Yahoo" in text
+        text = body.renderable.plain
+        assert "NVDA" in text and "NVIDIA" in text and "Yahoo" in text
         assert "Vol. dia" in text and "Máx/Mín dia" in text
 
-        # A refresh cycle updates the open panel.
         old_price = service.quotes["NVDA"].price
         await screen.action_refresh()
         await pilot.pause()
         new_price = service.quotes["NVDA"].price
         assert new_price == old_price + 1.0
-        assert f"${new_price:,.2f}" in panel.renderable.plain
+        assert f"${new_price:,.2f}" in body.renderable.plain
 
-        # Resize updates the panel width while it stays open at 10 lines.
         await pilot.resize_terminal(80, 24)
         await pilot.pause()
-        assert panel.has_class("open")
-        assert panel.size.height == 10
-        text = panel.renderable.plain
-        assert len(text.splitlines()) == 10
+        assert screen.has_class("detail-open")
+        assert body.size.height == 23
+        text = body.renderable.plain
+        assert len(text.splitlines()) <= 23
         assert all(len(line) <= 78 for line in text.splitlines())
+        assert "GRÁFICO" in text and "Vol. dia" in text
 
         screen.action_close_detail()
         await pilot.pause()
-        assert not panel.has_class("open")
-        assert panel.size.height == 0
+        assert not screen.has_class("detail-open")
+        assert detail.size.height == 0
+        assert footer.size.height == 1
+
+
+@pytest.mark.asyncio
+async def test_single_click_on_row_or_card_opens_and_back_closes():
+    service = _DetailFakeService()
+    screen = DashboardScreen(service=service)
+    app = _HeadlessApp(screen)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await pilot.click(screen._cards["NVDA"])
+        await pilot.pause()
+        assert screen.selected_key == "NVDA"
+        assert screen.has_class("detail-open")
+        body = screen.query_one("#detail-body", Static)
+        assert "NVDA" in body.renderable.plain
+
+        await pilot.click("#detail-back")
+        await pilot.pause()
+        assert not screen.has_class("detail-open")
+        assert screen.selected_key == "NVDA"
+
+        await screen.action_toggle_layout()
+        await pilot.pause()
+        await pilot.click(screen._cards["bitcoin"])
+        await pilot.pause()
+        assert screen.selected_key == "bitcoin"
+        assert screen.has_class("detail-open")
+        assert "BTC" in body.renderable.plain
+        await pilot.click("#detail-back")
+        await pilot.pause()
+        assert not screen.has_class("detail-open")
 
 
 @pytest.mark.asyncio
@@ -754,7 +794,7 @@ async def test_selected_scrolls_into_view_on_navigation():
 
 
 @pytest.mark.asyncio
-async def test_selected_stays_visible_when_detail_panel_opens_at_80x24():
+async def test_full_screen_detail_hides_dashboard_and_restores_selection_at_80x24():
     service = _FakeService()
     screen = DashboardScreen(service=service)
     app = _HeadlessApp(screen)
@@ -765,20 +805,21 @@ async def test_selected_stays_visible_when_detail_panel_opens_at_80x24():
             screen.action_select_next()
         screen.action_toggle_detail()
         await pilot.pause()
+        assert screen.selected_key == "NVDA"
+        assert screen.has_class("detail-open")
+        assert screen.query_one("#board").size.height == 0
+        screen.action_close_detail()
         await pilot.pause()
+        assert not screen.has_class("detail-open")
         board = screen.query_one("#board")
-        for _ in range(3):
-            card = screen._cards[screen.selected_key]
-            assert screen.selected_key == "NVDA"
-            assert card.region.y >= board.region.y
-            assert card.region.bottom <= board.region.bottom
-            await screen.action_toggle_layout()
-            await pilot.pause()
-            await pilot.pause()
+        assert board.size.height > 0
+        card = screen._cards[screen.selected_key]
+        assert card.region.y >= board.region.y
+        assert card.region.bottom <= board.region.bottom
 
 
 @pytest.mark.asyncio
-async def test_alert_and_selection_classes_in_all_layouts_with_panel_open():
+async def test_alert_and_selection_classes_survive_detail_view():
     service = _DetailFakeService()
     service.alerted_assets = frozenset({"bitcoin"})
     service.last_cycle_alerts = [
@@ -791,22 +832,18 @@ async def test_alert_and_selection_classes_in_all_layouts_with_panel_open():
 
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.pause()
-        panel = screen.query_one("#detail-panel", Static)
-        screen.action_toggle_detail()
-        await pilot.pause()
         for layout in ("professional", "compact", "comfortable"):
             assert screen._layout == layout
-            for width in (80, 104, 136, 160):
-                await pilot.resize_terminal(width, 24)
-                await pilot.pause()
-                assert len(screen._cards) == 2
-                assert panel.has_class("open")
-                assert panel.size.height == 10
-                bitcoin_card = screen._cards["bitcoin"]
-                assert bitcoin_card.has_class("alert")
-                assert bitcoin_card.has_class("selected")
-                assert not screen._cards["NVDA"].has_class("alert")
-                assert not screen._cards["NVDA"].has_class("selected")
+            screen.action_toggle_detail()
+            await pilot.pause()
+            assert screen.has_class("detail-open")
+            assert screen._cards["bitcoin"].has_class("alert")
+            assert screen._cards["bitcoin"].has_class("selected")
+            assert not screen._cards["NVDA"].has_class("alert")
+            assert not screen._cards["NVDA"].has_class("selected")
+            screen.action_close_detail()
+            await pilot.pause()
+            assert not screen.has_class("detail-open")
             await screen.action_toggle_layout()
             await pilot.pause()
 
@@ -829,8 +866,9 @@ async def test_dashboard_app_keys_move_selection_and_toggle_detail(monkeypatch):
         footer = screen.query_one(Footer)
         assert footer.size.height == 1
         assert footer.size.width <= 80
-        panel = screen.query_one("#detail-panel", Static)
-        assert not panel.has_class("open")
+        detail = screen.query_one("#asset-detail", Vertical)
+        body = screen.query_one("#detail-body", Static)
+        assert not screen.has_class("detail-open")
         assert screen.selected_key == "bitcoin"
 
         await pilot.press("j")
@@ -848,10 +886,13 @@ async def test_dashboard_app_keys_move_selection_and_toggle_detail(monkeypatch):
 
         await pilot.press("enter")
         await pilot.pause()
-        assert panel.has_class("open")
-        assert panel.size.height == 10
-        assert "BTC" in panel.renderable.plain
+        assert screen.has_class("detail-open")
+        assert "BTC" in body.renderable.plain
+        await pilot.press("down")
+        await pilot.pause()
+        assert screen.selected_key == "ethereum"
+        assert "ETH" in body.renderable.plain
         await pilot.press("escape")
         await pilot.pause()
-        assert not panel.has_class("open")
-        assert panel.size.height == 0
+        assert not screen.has_class("detail-open")
+        assert detail.size.height == 0

@@ -82,7 +82,7 @@ class AtrResult:
 
 @dataclass(frozen=True)
 class IndicatorSet:
-    """Indicators shared by the table, cards, detail panel and alerts."""
+    """Indicators shared by the table, cards, detail view and alerts."""
 
     signal: TechnicalSignal | None = None
     rsi: float | None = None
@@ -143,7 +143,7 @@ def technical_signal(history: list[float]) -> TechnicalSignal | None:
     """Compute the composite buy/sell/hold signal, or None with too little data.
 
     Only the last SIGNAL_WINDOW (21) prices are used so the score is stable
-    across the table, cards, detail panel, alerts and backtest.
+    across the table, cards, detail view, alerts and backtest.
     """
     if len(history) < MIN_HISTORY:
         return None

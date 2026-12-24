@@ -14,13 +14,13 @@ from textual.screen import Screen
 from textual.widgets import Footer, Static
 
 from dashboard.config import REFRESH_INTERVAL_SECONDS
+from dashboard.detail import build_detail_screen
 from dashboard.logos import asset_accent
 from dashboard.service import DashboardService
 from dashboard.watchlist import AssetSpec, Watchlist, default_watchlist, load_watchlist
 from dashboard.widgets import (
     AssetCard,
     AssetRow,
-    build_detail_text,
     build_table_header,
     countdown_seconds,
     pro_column_widths,
@@ -93,7 +93,7 @@ class DashboardScreen(Screen):
         self._cols = 2
         self._rebuild_lock = asyncio.Lock()
         self._last_toast_cycle_id: Optional[int] = None
-        self._detail_panel: Optional[Static] = None
+        self._detail_body: Optional[Static] = None
         self._detail_open = False
         self.selected_key: Optional[str] = None
 
@@ -125,16 +125,21 @@ class DashboardScreen(Screen):
                 id="stocks-title",
             )
             yield Vertical(id="stocks-section")
-        yield Static(id="detail-panel")
+        back = Text()
+        back.append("← Voltar [Esc]", style=f"bold {COLOR_ACCENT}")
+        back.append("   ·   ↑↓ / j k mudar ativo", style=COLOR_MUTED)
+        with Vertical(id="asset-detail"):
+            yield Static(back, id="detail-back")
+            yield Static(id="detail-body")
         yield Static(id="status-bar")
         yield Footer()
 
     async def on_mount(self) -> None:
         self._clock = self.query_one("#clock", Static)
         self._status = self.query_one("#status-bar", Static)
-        self._detail_panel = self.query_one("#detail-panel", Static)
+        self._detail_body = self.query_one("#detail-body", Static)
         if self._detail_open:
-            self._detail_panel.set_class(True, "open")
+            self.set_class(True, "detail-open")
 
         self._update_mode_texts()
         await self._request_rebuild()
@@ -158,19 +163,16 @@ class DashboardScreen(Screen):
 
     async def on_resize(self, event) -> None:
         """Rebuild rows when the active layout's column set changes."""
-        if not self._cards:
-            return
         width = getattr(event, "size", self.size).width
-        if self._layout == LAYOUT_PROFESSIONAL:
-            columns = pro_columns_for_width(width)
-            widths = pro_column_widths(columns, width - 4)
-            if columns != self._pro_columns or widths != self._pro_widths:
+        if self._cards:
+            if self._layout == LAYOUT_PROFESSIONAL:
+                columns = pro_columns_for_width(width)
+                widths = pro_column_widths(columns, width - 4)
+                if columns != self._pro_columns or widths != self._pro_widths:
+                    await self._request_rebuild()
+            elif self._layout == LAYOUT_COMPACT and self._columns(width) != self._cols:
                 await self._request_rebuild()
-        elif self._layout == LAYOUT_COMPACT and self._columns(width) != self._cols:
-            await self._request_rebuild()
-        self._update_detail_panel(width)
-        if self._detail_open:
-            self.call_after_refresh(self._scroll_selected_into_view)
+        self._update_detail_view(width)
 
     async def _auto_refresh_loop(self) -> None:
         """Fetch on startup (loads history) and refresh cards every 60s."""
@@ -273,7 +275,7 @@ class DashboardScreen(Screen):
                 card.set_class(key in alerted, "alert")
         self._apply_selection()
         self._maybe_show_alert_toast()
-        self._update_detail_panel()
+        self._update_detail_view()
 
     def _watchlist_keys(self) -> list[str]:
         return [spec.key for spec in self._watchlist().all_specs()]
@@ -314,31 +316,52 @@ class DashboardScreen(Screen):
         if new_key == self.selected_key:
             return
         self.selected_key = new_key
-        self._apply_selection(scroll=True)
-        self._update_detail_panel()
+        self._apply_selection(scroll=not self._detail_open)
+        self._update_detail_view()
 
-    def _update_detail_panel(self, width: Optional[int] = None) -> None:
-        if not self._detail_open or self._detail_panel is None:
+    def _update_detail_view(self, width: Optional[int] = None) -> None:
+        if not self._detail_open or self._detail_body is None:
             return
         if not self.selected_key:
-            self._detail_panel.update(Text("—"))
+            self._detail_body.update(Text("—", style=COLOR_MUTED))
             return
         getter = getattr(self._service, "get_detail_data", None)
         if not callable(getter):
+            self._detail_body.update(
+                Text("Sem dados disponíveis para este ativo.", style=COLOR_MUTED)
+            )
             return
         data = getter(self.selected_key)
-        panel_width = width if width is not None else self.size.width
-        self._detail_panel.update(
-            build_detail_text(data, max(1, int(panel_width) - 2))
-        )
+        view_width = width if width is not None else self.size.width
+        body_width = max(1, int(view_width) - 2)
+        body_height = max(1, int(self.size.height) - 1)
+        self._detail_body.update(build_detail_screen(data, body_width, body_height))
 
     def _set_detail_open(self, open_: bool) -> None:
         self._detail_open = open_
-        if self._detail_panel is not None:
-            self._detail_panel.set_class(open_, "open")
+        self.set_class(open_, "detail-open")
         if open_:
-            self._update_detail_panel()
+            self._update_detail_view()
+        else:
             self.call_after_refresh(self._scroll_selected_into_view)
+
+    def on_click(self, event) -> None:
+        """Open an asset on a single click; the back bar closes the detail view."""
+        widget = getattr(event, "widget", None)
+        while widget is not None:
+            if getattr(widget, "id", None) == "detail-back":
+                if self._detail_open:
+                    self._set_detail_open(False)
+                event.stop()
+                return
+            key = getattr(widget, "key", None)
+            if not self._detail_open and key in self._cards:
+                self.selected_key = key
+                self._apply_selection(scroll=False)
+                self._set_detail_open(True)
+                event.stop()
+                return
+            widget = getattr(widget, "parent", None)
 
     def _maybe_show_alert_toast(self) -> None:
         """Show one toast per evaluated cycle that produced alerts (render only)."""
@@ -456,11 +479,11 @@ class DashboardScreen(Screen):
         self._move_selection(-1)
 
     def action_toggle_detail(self) -> None:
-        """Open or close the asset detail panel."""
+        """Open or close the full-screen asset detail view."""
         self._set_detail_open(not self._detail_open)
 
     def action_close_detail(self) -> None:
-        """Close the asset detail panel if it is open."""
+        """Close the full-screen asset detail view if it is open."""
         if self._detail_open:
             self._set_detail_open(False)
 

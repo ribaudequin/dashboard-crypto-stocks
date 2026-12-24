@@ -1,4 +1,4 @@
-"""Tests for the asset detail panel text builder."""
+"""Tests for the full-screen asset detail view."""
 
 from datetime import datetime, timezone
 
@@ -9,11 +9,12 @@ from dashboard.analysis import (
     compute_indicators,
     technical_signal,
 )
+from dashboard.detail import build_detail_screen
 from dashboard.models import Quote
 from dashboard.series import Bar
 from dashboard.service import DetailData
 from dashboard.watchlist import AssetSpec
-from dashboard.widgets import build_detail_text
+from dashboard.widgets import COLOR_DOWN, COLOR_UP
 
 UPDATED = datetime(2026, 12, 24, 14, 23, 5, tzinfo=timezone.utc)
 
@@ -71,54 +72,146 @@ def _data(*, spec=None, quote=None, closes=None, ohlc=False):
     )
 
 
-def test_detail_text_contains_all_fields_and_reasons():
-    data = _data()
-    text = build_detail_text(data, 120)
+def _assert_fits(text, width, height):
     lines = text.plain.splitlines()
+    assert len(lines) <= height
+    assert all(len(line) <= width for line in lines)
+    return lines
 
-    assert len(lines) == 10
-    assert all(len(line) <= 120 for line in lines)
+
+def _has_braille(text: str) -> bool:
+    return any("\u2801" <= character <= "\u28ff" for character in text)
+
+
+def test_detail_wide_has_header_braille_chart_and_full_report():
+    text = build_detail_screen(_data(), 118, 39)
+    lines = _assert_fits(text, 118, 39)
     plain = text.plain
-    assert "BTC" in plain and "Bitcoin" in plain
-    assert "CoinGecko" in plain and "live" in plain and "14:23:05" in plain
-    assert "$159.00" in plain and "+3.25%" in plain and "+5.00" in plain
-    assert SIGNAL_BUY in plain and "(+2)" in plain
-    assert "RSI 100.0:-1" in plain
-    assert "EMA:+1" in plain and "Momentum:+1" in plain and "Tendência:+1" in plain
-    assert "RSI(14)" in plain and "EMA(9)" in plain and "EMA(21)" in plain
-    assert "GAP" in plain
-    assert "MACD" in plain and "sinal" in plain and "hist" in plain
-    assert "Bollinger mid" in plain and "upper" in plain and "lower" in plain
-    assert "ATR% (proxy)" in plain
-    assert "Vol. 24h" in plain and "1.2B" in plain
-    assert "Máx/Mín 24h" in plain and "$165.00 / $150.00" in plain
-    assert "min $100.00 · max $159.00" in plain
-    assert "not financial advice" in lines[-1]
-    assert any(
-        ch in line for line in lines for ch in "▁▂▃▄▅▆▇█"
-    )
+
+    for expected in (
+        "BTC",
+        "Bitcoin",
+        "CRIPTO",
+        "CoinGecko",
+        "live",
+        "14:23:05",
+        "$159.00",
+        "24h",
+        "+3.25%",
+        "(+5.00)",
+        "COMPRA",
+        "(+2)",
+        "60 barras",
+        "close-only",
+                    "timestamps sintéticos",
+            "GRÁFICO · 60 barras · close-only · 1h · tempos sintéticos",
+        "RELATÓRIO DO ATIVO",
+        "Sinal",
+        "RSI 100.0:-1",
+        "EMA:+1",
+        "Momentum:+1",
+        "Tendência:+1",
+        "PREÇO & SESSÃO",
+        "Preço",
+        "Máx/Mín 24h",
+        "$165.00 / $150.00",
+        "Vol. 24h",
+        "1.2B",
+        "Mín/Máx 60b",
+        "min $100.00 · max $159.00",
+        "INDICADORES",
+        "RSI(14)",
+        "100.0 (sobrecomprado)",
+        "EMA(9)",
+        "EMA(21)",
+        "GAP",
+        "MACD sinal",
+        "MACD hist",
+        "Bollinger mid",
+        "upper",
+        "lower",
+        "ATR% (proxy)",
+        "DADOS",
+        "Fonte",
+        "Estado",
+        "Tempos",
+        "sintéticos",
+        "not financial advice",
+        "01/01 00:00",
+        "02/01 06:00",
+        "03/01 11:00",
+        "$159.00 │",
+        "$100.00 │",
+        "└───",
+    ):
+        assert expected in plain, expected
+    assert any(character in lines[0] for character in "▀▄█")
+    assert _has_braille(plain)
+    assert len(lines) == 39
+    assert any(COLOR_UP in str(span.style) for span in text.spans)
 
 
-def test_detail_text_source_aware_labels_for_stocks():
+def test_detail_compact_stacks_chart_and_report_at_80x24():
+    text = build_detail_screen(_data(), 78, 23)
+    lines = _assert_fits(text, 78, 23)
+    plain = text.plain
+
+    for expected in (
+        "BTC",
+        "Bitcoin",
+        "$159.00",
+        "COMPRA",
+        "Razões RSI 100.0:-1 · EMA:+1 · Momentum:+1 · Tendência:+1",
+        "RSI(14) 100.0 · EMA(9)",
+        "GAP",
+        "MACD",
+        "sinal",
+        "hist",
+        "Bollinger mid",
+        "upper",
+        "lower",
+        "ATR% (proxy)",
+        "Vol. 24h",
+        "Máx/Mín 24h",
+        "$165.00 / $150.00",
+        "min $100.00 · max $159.00",
+        "not financial advice",
+        "GRÁFICO · 60 barras · close-only · 1h · tempos sintéticos",
+    ):
+        assert expected in plain, expected
+    assert _has_braille(plain)
+    assert "└" in plain
+    assert "RELATÓRIO DO ATIVO" not in plain
+    assert len(lines) == 23
+
+
+def test_detail_stock_uses_source_labels_and_ohlc_mode():
     spec = AssetSpec("NVDA", "stock", "NVDA", "NVIDIA")
     quote = _quote("NVDA", "NVIDIA", 200.0, source="yfinance")
-    text = build_detail_text(_data(spec=spec, quote=quote), 120).plain
+    text = build_detail_screen(_data(spec=spec, quote=quote, ohlc=True), 118, 39)
+    _assert_fits(text, 118, 39)
+    plain = text.plain
 
-    assert "NVDA" in text and "NVIDIA" in text
-    assert "Yahoo" in text
-    assert "Vol. dia" in text and "Máx/Mín dia" in text
-    assert "Vol. 24h" not in text
-    assert "Máx/Mín 24h" not in text
-    assert "CoinGecko" not in text
-
-
-def test_detail_text_true_atr_label_with_ohlc():
-    text = build_detail_text(_data(ohlc=True), 120).plain
-    assert "ATR% " in text
-    assert "ATR% (proxy)" not in text
+    assert "NVDA" in plain and "NVIDIA" in plain and "AÇÃO" in plain
+    assert "Yahoo" in plain
+    assert "Vol. dia" in plain and "Máx/Mín dia" in plain
+    assert "Vol. 24h" not in plain and "Máx/Mín 24h" not in plain
+    assert "CoinGecko" not in plain
+    assert "ATR% " in plain and "ATR% (proxy)" not in plain
+    assert "GRÁFICO · 60 barras · OHLC · 1h" in plain
+    assert "60 barras · OHLC" in plain
 
 
-def test_detail_text_missing_indicators_show_dashes():
+def test_detail_falling_series_uses_down_colours():
+    data = _data(closes=[200.0 - i * 2.0 for i in range(60)])
+    text = build_detail_screen(data, 118, 39)
+    _assert_fits(text, 118, 39)
+    assert "VENDA" in text.plain
+    assert _has_braille(text.plain)
+    assert any(COLOR_DOWN in str(span.style) for span in text.spans)
+
+
+def test_detail_missing_data_and_empty_asset_show_dashes():
     quote = Quote(
         symbol="BTC",
         name="Bitcoin",
@@ -132,24 +225,18 @@ def test_detail_text_missing_indicators_show_dashes():
         day_high=None,
         day_low=None,
     )
-    data = _data(quote=quote, closes=[1.0, 2.0, 3.0, 4.0, 5.0])
-    text = build_detail_text(data, 120)
+    text = build_detail_screen(_data(quote=quote, closes=[1.0, 2.0, 3.0, 4.0, 5.0]), 118, 39)
+    _assert_fits(text, 118, 39)
     plain = text.plain
-    lines = plain.splitlines()
 
-    assert len(lines) == 10
     assert "offline" in plain
     assert "N/D" not in plain
-    assert "Sinal —" in plain
-    assert "RSI(14) —" in plain
-    assert "EMA(9) —" in plain and "EMA(21) —" in plain
-    assert "GAP —" in plain
-    assert "MACD — · sinal — · hist — (—)" in plain
-    assert "Bollinger mid — · upper — · lower —" in plain
-    assert "ATR% —" in plain
-    assert "Vol. 24h —" in plain
-    assert "Máx/Mín 24h — / —" in plain
-    assert "not financial advice" in lines[-1]
+    assert "Sinal" in plain and "—" in plain
+    assert "RSI(14)" in plain and "EMA(9)" in plain and "EMA(21)" in plain
+    assert "GAP" in plain and "MACD" in plain and "sinal" in plain and "hist" in plain
+    assert "Bollinger mid" in plain and "upper" in plain and "lower" in plain
+    assert "ATR%" in plain and "Vol. 24h" in plain
+    assert "not financial advice" in plain
 
     empty = DetailData(
         spec=None,
@@ -157,50 +244,33 @@ def test_detail_text_missing_indicators_show_dashes():
         bars=[],
         indicators=compute_indicators([]),
     )
-    empty_text = build_detail_text(empty, 80)
-    assert len(empty_text.plain.splitlines()) == 10
-    assert "min — · max —" in empty_text.plain
-    assert "not financial advice" in empty_text.plain
+    for width, height in ((118, 39), (78, 23), (40, 12)):
+        empty_text = build_detail_screen(empty, width, height)
+        _assert_fits(empty_text, width, height)
+        assert "sem barras para o gráfico" in empty_text.plain
+    assert "not financial advice" in build_detail_screen(empty, 78, 23).plain
 
 
-def test_detail_sparkline_width_and_line_widths():
-    data = _data()
-    for width in (80, 100, 120, 140):
-        lines = build_detail_text(data, width).plain.splitlines()
-        assert len(lines) == 10
-        assert all(len(line) <= width for line in lines)
-        spark_line = lines[8]
-        spark, separator, _suffix = spark_line.partition("  min ")
-        assert separator == "  min "
-        assert 40 <= len(spark) <= 60
-        if width >= 100:
-            assert len(spark) == 60
-
-    narrow = build_detail_text(data, 40).plain.splitlines()
-    assert len(narrow) == 10
-    assert all(len(line) <= 40 for line in narrow)
-
-
-def test_detail_text_custom_spec_and_short_history():
+def test_detail_custom_spec_and_short_history():
     spec = AssetSpec("custom", "crypto", "LONGTICKER", "Very Long Custom Name")
     quote = _quote("LONGTICKER", "Very Long Custom Name", 130.0)
-    bars = _bars([100.0 + i for i in range(30)])
-    data = DetailData(
-        spec=spec,
-        quote=quote,
-        bars=bars,
-        indicators=compute_indicators(bars),
-    )
-    lines = build_detail_text(data, 80).plain.splitlines()
+    data = _data(spec=spec, quote=quote, closes=[100.0 + i for i in range(30)])
+    text = build_detail_screen(data, 78, 23)
+    _assert_fits(text, 78, 23)
+    plain = text.plain
 
-    assert len(lines) == 10
-    assert all(len(line) <= 80 for line in lines)
-    plain = "\n".join(lines)
-    assert "LONGTICKER" in plain
-    assert "Very Long" in plain
+    assert "LONGTICKER" in plain and "Very Long Custom Name" in plain
     assert "MACD — · sinal — · hist — (—)" in plain
     assert "Bollinger mid $" in plain
-    assert "Sinal" in plain and "COMPRA" in plain
+    assert "COMPRA" in plain
+
+
+def test_detail_renders_at_multiple_terminal_sizes():
+    data = _data()
+    for width, height in ((78, 23), (100, 30), (118, 39), (140, 45), (40, 12)):
+        text = build_detail_screen(data, width, height)
+        _assert_fits(text, width, height)
+        assert _has_braille(text.plain)
 
 
 def test_signal_reasons_match_score():
