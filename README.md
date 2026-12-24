@@ -14,6 +14,7 @@ A visually striking terminal (TUI) dashboard showing live prices for a configura
   - **Icon cards:** 2 columns, tall rounded cards with 8-bit pixel logos
 - **Real sparkline history:** 7 days for crypto (one batched CoinGecko `/coins/markets` call with `sparkline=true`) and 5 days for stocks (Yahoo `range=5d&interval=15m`), loaded at startup and refreshed every 60 s
 - **Technical signal:** each card shows ▲ COMPRA / ▼ VENDA / ■ MANTER from a composite score (RSI 14, EMA 9 vs 21, momentum, trend) on the price history — informational only, not financial advice
+- **Asset detail panel:** select an asset with Up/Down or j/k and press Enter to open a fixed 10-line panel with price, signal score and reasons, RSI/EMA/MACD/Bollinger/ATR, source-aware volume and range, a 60-bar sparkline with min/max and a "not financial advice" note; Esc closes it
 - **Alerts:** evaluated once per refresh cycle (price thresholds, 24h % change, RSI high/low, signal change, EMA 9/21 cross) with edge-triggering and per-rule cooldown persisted in SQLite; alerted rows/cards are highlighted and one summary desktop notification is sent via `notify-send` when available
 - **Auto-refresh:** on startup and every 60 seconds, respecting free API rate limits (sequential, batched calls)
 - **Graceful degradation:** last known value kept when an API fails; per-asset error state
@@ -54,6 +55,9 @@ python -m dashboard
 
 | Key | Action |
 |-----|--------|
+| `Up` / `k`, `Down` / `j` | Move the selected asset (watchlist order, crypto then stocks) in any layout |
+| `Enter` | Open or close the asset detail panel |
+| `Esc` | Close the asset detail panel |
 | `r` | Manual refresh |
 | `c` | Cycle layout (professional table / compact / icon cards) |
 | `w` | Reload watchlist from TOML |
@@ -111,6 +115,25 @@ Alerts run inside the service after each successful refresh cycle (never from th
 - Cooldown is per `(asset, rule)` (`cooldown_minutes`), persisted in SQLite (`alerts` / `alert_state` tables, schema v2), and survives restarts. If the database cannot be opened, the same state is kept in memory for the session.
 - One summary notification per alerting cycle is sent with `notify-send` (title `Dashboard: N alerta(s)`, body up to 5 lines). If `notify-send` is missing or fails, the dashboard continues normally.
 - In the UI, alerted rows/cards get an amber highlight, cleared on the next cycle without alerts, and a toast is shown once per alerting cycle.
+
+## Asset detail panel
+
+The selected asset starts on the first watchlist entry and is marked in every layout. Move it with `Up`/`Down` or `k`/`j`; the board scrolls to keep it visible. Press `Enter` to open the fixed 10-line panel between the board and the status bar, and `Enter` again or `Esc` to close it. The panel updates on selection, refresh cycle, layout change and resize (80×24 and 120×40 fit).
+
+Panel contents:
+
+- header with ticker/name, source, status and updated time;
+- price and 24h % change (absolute change when available);
+- signal word, score and the four contributions (RSI, EMA, momentum, trend);
+- RSI(14), EMA(9), EMA(21) and EMA GAP %;
+- MACD line, signal, histogram and normalised histogram %;
+- Bollinger mid/upper/lower bands;
+- `ATR%` (or `ATR% (proxy)` when true OHLC is incomplete);
+- source-aware volume and range: `Vol. 24h`/`Máx/Mín 24h` for crypto, `Vol. dia`/`Máx/Mín dia` for stocks;
+- long sparkline from up to 60 canonical bars (40–60 columns) with `min`/`max`;
+- muted note `not financial advice`.
+
+Missing or insufficient-history values show `—`.
 
 ## Project Structure
 

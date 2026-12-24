@@ -14,11 +14,13 @@ from textual.screen import Screen
 from textual.widgets import Footer, Static
 
 from dashboard.config import REFRESH_INTERVAL_SECONDS
+from dashboard.logos import asset_accent
 from dashboard.service import DashboardService
 from dashboard.watchlist import AssetSpec, Watchlist, default_watchlist, load_watchlist
 from dashboard.widgets import (
     AssetCard,
     AssetRow,
+    build_detail_text,
     build_table_header,
     countdown_seconds,
     pro_column_widths,
@@ -91,6 +93,9 @@ class DashboardScreen(Screen):
         self._cols = 2
         self._rebuild_lock = asyncio.Lock()
         self._last_toast_cycle_id: Optional[int] = None
+        self._detail_panel: Optional[Static] = None
+        self._detail_open = False
+        self.selected_key: Optional[str] = None
 
     def _watchlist(self) -> Watchlist:
         """Return the service watchlist, or built-in defaults for lightweight fakes."""
@@ -120,12 +125,16 @@ class DashboardScreen(Screen):
                 id="stocks-title",
             )
             yield Vertical(id="stocks-section")
+        yield Static(id="detail-panel")
         yield Static(id="status-bar")
         yield Footer()
 
     async def on_mount(self) -> None:
         self._clock = self.query_one("#clock", Static)
         self._status = self.query_one("#status-bar", Static)
+        self._detail_panel = self.query_one("#detail-panel", Static)
+        if self._detail_open:
+            self._detail_panel.set_class(True, "open")
 
         self._update_mode_texts()
         await self._request_rebuild()
@@ -159,6 +168,9 @@ class DashboardScreen(Screen):
                 await self._request_rebuild()
         elif self._layout == LAYOUT_COMPACT and self._columns(width) != self._cols:
             await self._request_rebuild()
+        self._update_detail_panel(width)
+        if self._detail_open:
+            self.call_after_refresh(self._scroll_selected_into_view)
 
     async def _auto_refresh_loop(self) -> None:
         """Fetch on startup (loads history) and refresh cards every 60s."""
@@ -195,6 +207,7 @@ class DashboardScreen(Screen):
         """Serialise layout rebuilds triggered by toggles or resizes."""
         async with self._rebuild_lock:
             await self._rebuild_layout()
+        self.call_after_refresh(self._scroll_selected_into_view)
 
     async def _rebuild_layout(self) -> None:
         """Rebuild the table rows or card rows for the active layout."""
@@ -247,6 +260,7 @@ class DashboardScreen(Screen):
             for card in self.query(AssetCard):
                 cards[card.key] = card
         self._cards = cards
+        self._ensure_selection()
         self._populate_assets()
 
     def _populate_assets(self) -> None:
@@ -257,7 +271,74 @@ class DashboardScreen(Screen):
             card.update_quote(quotes.get(key), history)
             if hasattr(card, "set_class"):
                 card.set_class(key in alerted, "alert")
+        self._apply_selection()
         self._maybe_show_alert_toast()
+        self._update_detail_panel()
+
+    def _watchlist_keys(self) -> list[str]:
+        return [spec.key for spec in self._watchlist().all_specs()]
+
+    def _ensure_selection(self) -> None:
+        keys = self._watchlist_keys()
+        if not keys:
+            self.selected_key = None
+        elif self.selected_key not in keys:
+            self.selected_key = keys[0]
+
+    def _scroll_selected_into_view(self) -> None:
+        card = self._cards.get(self.selected_key) if self.selected_key else None
+        if card is not None and hasattr(card, "scroll_visible"):
+            card.scroll_visible(animate=False)
+
+    def _apply_selection(self, *, scroll: bool = False) -> None:
+        for key, card in self._cards.items():
+            selected = key == self.selected_key
+            if hasattr(card, "set_class"):
+                card.set_class(selected, "selected")
+            if isinstance(card, AssetCard) and not card.compact:
+                accent = COLOR_ACCENT if selected else asset_accent(card.key)
+                card.styles.border = ("round", accent)
+                card.styles.border_title_color = accent
+        if scroll:
+            self._scroll_selected_into_view()
+
+    def _move_selection(self, delta: int) -> None:
+        keys = self._watchlist_keys()
+        if not keys:
+            return
+        self._ensure_selection()
+        if self.selected_key is None:
+            return
+        index = keys.index(self.selected_key)
+        new_key = keys[max(0, min(len(keys) - 1, index + delta))]
+        if new_key == self.selected_key:
+            return
+        self.selected_key = new_key
+        self._apply_selection(scroll=True)
+        self._update_detail_panel()
+
+    def _update_detail_panel(self, width: Optional[int] = None) -> None:
+        if not self._detail_open or self._detail_panel is None:
+            return
+        if not self.selected_key:
+            self._detail_panel.update(Text("—"))
+            return
+        getter = getattr(self._service, "get_detail_data", None)
+        if not callable(getter):
+            return
+        data = getter(self.selected_key)
+        panel_width = width if width is not None else self.size.width
+        self._detail_panel.update(
+            build_detail_text(data, max(1, int(panel_width) - 2))
+        )
+
+    def _set_detail_open(self, open_: bool) -> None:
+        self._detail_open = open_
+        if self._detail_panel is not None:
+            self._detail_panel.set_class(open_, "open")
+        if open_:
+            self._update_detail_panel()
+            self.call_after_refresh(self._scroll_selected_into_view)
 
     def _maybe_show_alert_toast(self) -> None:
         """Show one toast per evaluated cycle that produced alerts (render only)."""
@@ -365,6 +446,23 @@ class DashboardScreen(Screen):
         await self._request_rebuild()
         self._update_status()
         self.notify(LAYOUT_NOTIFICATIONS[self._layout], timeout=2)
+
+    def action_select_next(self) -> None:
+        """Move selection to the next watchlist asset."""
+        self._move_selection(1)
+
+    def action_select_previous(self) -> None:
+        """Move selection to the previous watchlist asset."""
+        self._move_selection(-1)
+
+    def action_toggle_detail(self) -> None:
+        """Open or close the asset detail panel."""
+        self._set_detail_open(not self._detail_open)
+
+    def action_close_detail(self) -> None:
+        """Close the asset detail panel if it is open."""
+        if self._detail_open:
+            self._set_detail_open(False)
 
     def action_quit(self) -> None:
         """Quit the application."""

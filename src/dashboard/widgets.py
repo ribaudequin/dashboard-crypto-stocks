@@ -8,9 +8,13 @@ from rich.text import Text
 from textual.widgets import Static
 
 from dashboard.analysis import (
+    EMA_FAST,
+    EMA_SLOW,
+    MIN_HISTORY,
     SIGNAL_BUY,
     SIGNAL_HOLD,
     SIGNAL_SELL,
+    ema,
     ema_gap_percent,
     macd,
     rsi,
@@ -60,7 +64,7 @@ def format_change(change: Optional[float], percent: Optional[float]) -> str:
 
 def format_percent_only(percent: Optional[float]) -> str:
     """Format just the percentage with a sign and no absolute value."""
-    if percent is None:
+    if percent is None or not math.isfinite(percent):
         return "—"
     sign = "+" if percent >= 0 else ""
     return f"{sign}{percent:.2f}%"
@@ -561,6 +565,227 @@ def build_table_row(
             text, color = _quote_status(quote)
             _append_cell(row, text, width, "right", color)
     return row
+
+
+def _dash_price(value: Optional[float]) -> str:
+    if value is None or not math.isfinite(value):
+        return "—"
+    return f"${value:,.2f}"
+
+
+def _signed_number(value: Optional[float]) -> str:
+    if value is None or not math.isfinite(value):
+        return "—"
+    if abs(value) >= 1:
+        return f"{value:+,.2f}"
+    return f"{value:+.4f}"
+
+
+def _detail_is_crypto(data) -> bool:
+    spec = getattr(data, "spec", None)
+    if spec is not None:
+        return spec.kind == "crypto"
+    quote = getattr(data, "quote", None)
+    return quote is not None and quote.source == "coingecko"
+
+
+def _detail_spark_width(width: int, suffix: str) -> int:
+    """Long sparkline width clamped to 40–60 columns when space allows."""
+    available = width - len(suffix) - 1
+    return max(40, min(60, available))
+
+
+def build_detail_text(data, width: int) -> Text:
+    """Render the fixed 10-line asset detail panel for the given width."""
+    width = max(1, int(width))
+    spec = getattr(data, "spec", None)
+    quote = getattr(data, "quote", None)
+    bars = list(getattr(data, "bars", ()) or ())
+    indicators = getattr(data, "indicators", None)
+    closes = [bar.close for bar in bars]
+
+    if spec is not None:
+        key = spec.key
+        ticker, name = _display_metadata(key, spec)
+    elif quote is not None:
+        key = (quote.symbol or "").lower()
+        ticker = quote.symbol or "—"
+        name = quote.name or ticker
+    else:
+        key, ticker, name = "", "—", ""
+    accent = asset_accent(key) if key else COLOR_TEXT
+
+    # 1. Header: asset bar/ticker/name, source, status, updated time
+    header = Text()
+    header.append("▌ ", style=accent)
+    header.append(ticker, style=f"bold {accent}")
+    if name and name != ticker:
+        header.append(f" {name}", style=accent)
+    source_label = "—"
+    if quote is not None and quote.source:
+        source_label = PRO_SOURCE_LABELS.get(quote.source, quote.source)
+    status_text, status_color = _quote_status(quote)
+    updated_text = format_updated_at(
+        quote.updated_at if quote is not None else None
+    )
+    header.append(" · ", style=COLOR_MUTED)
+    header.append(source_label, style=COLOR_MUTED)
+    header.append(" · ", style=COLOR_MUTED)
+    header.append(status_text, style=status_color)
+    header.append(" · ", style=COLOR_MUTED)
+    header.append(updated_text, style=COLOR_MUTED)
+
+    # 2. Price and 24h change (absolute when available)
+    price = quote.price if quote is not None else None
+    percent = quote.change_percent_24h if quote is not None else None
+    change_abs = quote.change_24h if quote is not None else None
+    price_line = Text()
+    price_line.append("Preço ", style=COLOR_MUTED)
+    price_line.append(_dash_price(price), style=f"bold {COLOR_TEXT}")
+    price_line.append(" · 24h ", style=COLOR_MUTED)
+    if percent is None:
+        price_line.append("—", style=COLOR_MUTED)
+    else:
+        change_text = format_percent_only(percent)
+        if change_abs is not None and math.isfinite(change_abs):
+            change_text += f" ({change_abs:+,.2f})"
+        price_line.append(
+            change_text, style=f"bold {change_color(percent)}"
+        )
+
+    # 3. Signal word + score + reasons (RSI/EMA/momentum/trend)
+    signal_line = Text()
+    signal = indicators.signal if indicators is not None else None
+    if signal is None:
+        signal_line.append("Sinal ", style=COLOR_MUTED)
+        signal_line.append("—", style=COLOR_MUTED)
+    else:
+        signal_line.append("Sinal ", style=COLOR_MUTED)
+        signal_line.append(
+            f"{signal.icon} {signal.label}",
+            style=f"bold {SIGNAL_COLORS[signal.label]}",
+        )
+        signal_line.append(f" ({signal.score:+d})", style=COLOR_TEXT)
+        if signal.reasons:
+            signal_line.append(
+                " · " + " · ".join(signal.reasons), style=COLOR_MUTED
+            )
+
+    # 4. RSI(14), EMA(9), EMA(21), EMA GAP
+    rsi_value = indicators.rsi if indicators is not None else None
+    rsi_text = (
+        f"{rsi_value:.1f}"
+        if rsi_value is not None and math.isfinite(rsi_value)
+        else "—"
+    )
+    ema_fast_text = "—"
+    ema_slow_text = "—"
+    if len(closes) >= MIN_HISTORY:
+        ema_fast_text = _dash_price(ema(closes, EMA_FAST))
+        ema_slow_text = _dash_price(ema(closes, EMA_SLOW))
+    gap_value = indicators.ema_gap if indicators is not None else None
+    averages_line = Text()
+    averages_line.append("RSI(14) ", style=COLOR_MUTED)
+    averages_line.append(rsi_text, style=COLOR_TEXT)
+    averages_line.append(" · EMA(9) ", style=COLOR_MUTED)
+    averages_line.append(ema_fast_text, style=COLOR_TEXT)
+    averages_line.append(" · EMA(21) ", style=COLOR_MUTED)
+    averages_line.append(ema_slow_text, style=COLOR_TEXT)
+    averages_line.append(" · GAP ", style=COLOR_MUTED)
+    averages_line.append(
+        format_percent_only(gap_value), style=f"bold {change_color(gap_value)}"
+    )
+
+    # 5. MACD line, signal and histogram (absolute and %)
+    macd_line = Text()
+    macd_result = indicators.macd if indicators is not None else None
+    macd_line.append("MACD ", style=COLOR_MUTED)
+    macd_line.append(_signed_number(macd_result.macd if macd_result else None), style=COLOR_TEXT)
+    macd_line.append(" · sinal ", style=COLOR_MUTED)
+    macd_line.append(_signed_number(macd_result.signal if macd_result else None), style=COLOR_TEXT)
+    macd_line.append(" · hist ", style=COLOR_MUTED)
+    macd_line.append(_signed_number(macd_result.histogram if macd_result else None), style=COLOR_TEXT)
+    macd_line.append(" (", style=COLOR_MUTED)
+    macd_line.append(
+        format_percent_only(macd_result.histogram_pct if macd_result else None),
+        style=COLOR_TEXT,
+    )
+    macd_line.append(")", style=COLOR_MUTED)
+
+    # 6. Bollinger mid/upper/lower
+    bollinger_line = Text()
+    bollinger = indicators.bollinger if indicators is not None else None
+    bollinger_line.append("Bollinger mid ", style=COLOR_MUTED)
+    bollinger_line.append(_dash_price(bollinger.mid if bollinger else None), style=COLOR_TEXT)
+    bollinger_line.append(" · upper ", style=COLOR_MUTED)
+    bollinger_line.append(_dash_price(bollinger.upper if bollinger else None), style=COLOR_TEXT)
+    bollinger_line.append(" · lower ", style=COLOR_MUTED)
+    bollinger_line.append(_dash_price(bollinger.lower if bollinger else None), style=COLOR_TEXT)
+
+    # 7. ATR% (or ATR% (proxy)) and source-aware volume
+    is_crypto = _detail_is_crypto(data)
+    atr_line = Text()
+    atr_result = indicators.atr if indicators is not None else None
+    atr_label = "ATR%"
+    if atr_result is not None and atr_result.is_proxy:
+        atr_label = "ATR% (proxy)"
+    atr_line.append(atr_label + " ", style=COLOR_MUTED)
+    atr_line.append(
+        f"{atr_result.value_percent:.2f}%" if atr_result is not None else "—",
+        style=COLOR_TEXT,
+    )
+    volume_label = "Vol. 24h" if is_crypto else "Vol. dia"
+    atr_line.append(f" · {volume_label} ", style=COLOR_MUTED)
+    atr_line.append(
+        format_volume(quote.volume if quote is not None else None),
+        style=COLOR_TEXT,
+    )
+
+    # 8. Source-aware high/low range
+    range_label = "Máx/Mín 24h" if is_crypto else "Máx/Mín dia"
+    high = quote.day_high if quote is not None else None
+    low = quote.day_low if quote is not None else None
+    range_line = Text()
+    range_line.append(f"{range_label} ", style=COLOR_MUTED)
+    range_line.append(
+        f"{_dash_price(high)} / {_dash_price(low)}", style=COLOR_TEXT
+    )
+
+    # 9. Long sparkline from up to 60 bars + min/max
+    min_price = min(closes) if closes else None
+    max_price = max(closes) if closes else None
+    suffix = (
+        f"  min {_dash_price(min_price)} · max {_dash_price(max_price)}"
+    )
+    spark_width = _detail_spark_width(width, suffix)
+    spark_line = Text(
+        render_sparkline(closes, width=spark_width),
+        style=spark_color(closes),
+    )
+    spark_line.append(suffix, style=COLOR_MUTED)
+
+    # 10. Muted informational note
+    note = Text("not financial advice", style=f"italic {COLOR_MUTED}")
+
+    lines = [
+        header,
+        price_line,
+        signal_line,
+        averages_line,
+        macd_line,
+        bollinger_line,
+        atr_line,
+        range_line,
+        spark_line,
+        note,
+    ]
+    detail = Text()
+    for index, line in enumerate(lines):
+        if index:
+            detail.append("\n")
+        line.truncate(width)
+        detail.append_text(line)
+    return detail
 
 
 class AssetRow(Static):

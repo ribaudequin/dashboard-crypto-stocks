@@ -50,6 +50,7 @@ class TechnicalSignal:
     label: str
     icon: str
     score: int
+    reasons: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -150,19 +151,29 @@ def technical_signal(history: list[float]) -> TechnicalSignal | None:
 
     rsi_value = rsi(window, RSI_PERIOD)
     score = 0
+    reasons: list[str] = []
     if rsi_value < RSI_OVERSOLD:
-        score += 1
+        rsi_contrib = 1
     elif rsi_value > RSI_OVERBOUGHT:
-        score -= 1
+        rsi_contrib = -1
+    else:
+        rsi_contrib = 0
+    score += rsi_contrib
+    reasons.append(f"RSI {rsi_value:.1f}:{rsi_contrib:+d}")
 
-    score += _sign(ema(window, EMA_FAST) - ema(window, EMA_SLOW))
+    ema_contrib = _sign(ema(window, EMA_FAST) - ema(window, EMA_SLOW))
+    score += ema_contrib
+    reasons.append(f"EMA:{ema_contrib:+d}")
 
     lookback = max(1, len(window) // 5)
     base = window[-1 - lookback]
-    if base:
-        score += _sign((window[-1] - base) / base)
+    momentum_contrib = _sign((window[-1] - base) / base) if base else 0
+    score += momentum_contrib
+    reasons.append(f"Momentum:{momentum_contrib:+d}")
 
-    score += _sign(window[-1] - window[0])
+    trend_contrib = _sign(window[-1] - window[0])
+    score += trend_contrib
+    reasons.append(f"Tendência:{trend_contrib:+d}")
 
     if score >= SCORE_THRESHOLD:
         label, icon = SIGNAL_BUY, ICON_BUY
@@ -171,7 +182,9 @@ def technical_signal(history: list[float]) -> TechnicalSignal | None:
     else:
         label, icon = SIGNAL_HOLD, ICON_HOLD
 
-    return TechnicalSignal(label=label, icon=icon, score=score)
+    return TechnicalSignal(
+        label=label, icon=icon, score=score, reasons=tuple(reasons)
+    )
 
 
 def _closes(bars: Sequence[Any]) -> list[float]:

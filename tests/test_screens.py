@@ -6,13 +6,16 @@ from datetime import datetime, timezone
 
 import pytest
 from textual.app import App
+from textual.widgets import Footer, Static
 
+from dashboard import main as main_module
 from dashboard import service as service_module
 from dashboard.alerts import Alert
+from dashboard.analysis import compute_indicators
 from dashboard.models import Quote
 from dashboard.screens import DashboardScreen
 from dashboard.series import Bar
-from dashboard.service import DashboardService
+from dashboard.service import DashboardService, DetailData
 from dashboard.storage import HistoryStore
 from dashboard.widgets import (
     PRO_EXTENDED_COLUMNS,
@@ -552,3 +555,303 @@ async def test_service_cycle_notifies_once_and_ui_actions_do_not_reevaluate(
         assert service.last_alert_cycle_id == 3
         assert len(notifier_calls) == 1
         assert not screen._cards["bitcoin"].has_class("alert")
+
+
+def _detail_bars(base: float, count: int = 60):
+    return [
+        Bar(
+            ts=index * 3600,
+            close=base + index,
+            high=None,
+            low=None,
+            has_ohlc=False,
+            synthetic_ts=True,
+        )
+        for index in range(count)
+    ]
+
+
+class _DetailFakeService(_FakeService):
+    def __init__(self):
+        super().__init__()
+        self.watchlist = Watchlist(
+            crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),),
+            stocks=(AssetSpec("NVDA", "stock", "NVDA", "NVIDIA"),),
+            alerts=AlertRules(),
+            source="file",
+        )
+        self.quotes = {
+            "bitcoin": self._quote("BTC", "Bitcoin", 100.0, "coingecko"),
+            "NVDA": self._quote("NVDA", "NVIDIA", 200.0, "yfinance"),
+        }
+        self.bars = {
+            "bitcoin": _detail_bars(100.0),
+            "NVDA": _detail_bars(200.0),
+        }
+
+    @staticmethod
+    def _quote(symbol, name, price, source):
+        return Quote(
+            symbol=symbol,
+            name=name,
+            price=price,
+            change_24h=5.0,
+            change_percent_24h=2.5,
+            updated_at=datetime(2026, 12, 24, 14, 23, 5, tzinfo=timezone.utc),
+            source=source,
+            volume=1_200_000_000.0,
+            day_high=price + 5.0,
+            day_low=price - 5.0,
+        )
+
+    async def refresh_all(self):
+        await super().refresh_all()
+        for quote in self.quotes.values():
+            quote.price += 1.0
+            quote.day_high = quote.price + 5.0
+            quote.day_low = quote.price - 5.0
+
+    def all_quotes(self):
+        return dict(self.quotes)
+
+    def get_price_history(self, key, n=None):
+        closes = [bar.close for bar in self.bars.get(key, [])]
+        return closes[-n:] if n is not None else closes
+
+    def get_detail_data(self, key):
+        spec = next(
+            (spec for spec in self.watchlist.all_specs() if spec.key == key),
+            None,
+        )
+        bars = list(self.bars.get(key, []))
+        return DetailData(
+            spec=spec,
+            quote=self.quotes.get(key),
+            bars=bars,
+            indicators=compute_indicators(bars),
+        )
+
+
+@pytest.mark.asyncio
+async def test_headless_detail_panel_toggles_updates_and_resizes():
+    service = _DetailFakeService()
+    screen = DashboardScreen(service=service)
+    app = _HeadlessApp(screen)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        panel = screen.query_one("#detail-panel", Static)
+        assert not panel.has_class("open")
+        assert panel.size.height == 0
+        assert screen.selected_key == "bitcoin"
+
+        screen.action_toggle_detail()
+        await pilot.pause()
+        assert panel.has_class("open")
+        assert panel.size.height == 10
+        text = panel.renderable.plain
+        assert len(text.splitlines()) == 10
+        assert all(len(line) <= 118 for line in text.splitlines())
+        btc_price = service.quotes["bitcoin"].price
+        assert f"${btc_price:,.2f}" in text
+        assert "Vol. 24h" in text and "Máx/Mín 24h" in text
+
+        # Selection change updates the open panel.
+        screen.action_select_next()
+        await pilot.pause()
+        assert screen.selected_key == "NVDA"
+        text = panel.renderable.plain
+        assert "NVDA" in text and "NVIDIA" in text
+        assert "Yahoo" in text
+        assert "Vol. dia" in text and "Máx/Mín dia" in text
+
+        # A refresh cycle updates the open panel.
+        old_price = service.quotes["NVDA"].price
+        await screen.action_refresh()
+        await pilot.pause()
+        new_price = service.quotes["NVDA"].price
+        assert new_price == old_price + 1.0
+        assert f"${new_price:,.2f}" in panel.renderable.plain
+
+        # Resize updates the panel width while it stays open at 10 lines.
+        await pilot.resize_terminal(80, 24)
+        await pilot.pause()
+        assert panel.has_class("open")
+        assert panel.size.height == 10
+        text = panel.renderable.plain
+        assert len(text.splitlines()) == 10
+        assert all(len(line) <= 78 for line in text.splitlines())
+
+        screen.action_close_detail()
+        await pilot.pause()
+        assert not panel.has_class("open")
+        assert panel.size.height == 0
+
+
+@pytest.mark.asyncio
+async def test_headless_selection_navigation_in_all_layouts():
+    service = _FakeService()
+    screen = DashboardScreen(service=service)
+    app = _HeadlessApp(screen)
+    keys = [spec.key for spec in default_watchlist().all_specs()]
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        assert screen.selected_key == keys[0]
+        assert screen._cards[keys[0]].has_class("selected")
+        assert not screen._cards[keys[1]].has_class("selected")
+
+        screen.action_select_next()
+        assert screen.selected_key == keys[1]
+        assert screen._cards[keys[1]].has_class("selected")
+        assert not screen._cards[keys[0]].has_class("selected")
+
+        screen.action_select_previous()
+        assert screen.selected_key == keys[0]
+        screen.action_select_previous()
+        assert screen.selected_key == keys[0]
+
+        for _ in range(20):
+            screen.action_select_next()
+        assert screen.selected_key == keys[-1]
+        assert screen._cards[keys[-1]].has_class("selected")
+
+        screen.action_select_previous()
+        for layout in ("compact", "comfortable", "professional"):
+            await screen.action_toggle_layout()
+            await pilot.pause()
+            assert screen._layout == layout
+            assert len(screen._cards) == len(keys)
+            current = screen.selected_key
+            assert screen._cards[current].has_class("selected")
+            index = keys.index(current)
+            screen.action_select_previous()
+            assert screen.selected_key == keys[index - 1]
+            assert screen._cards[screen.selected_key].has_class("selected")
+            assert sum(
+                1
+                for card in screen._cards.values()
+                if card.has_class("selected")
+            ) == 1
+
+
+@pytest.mark.asyncio
+async def test_selected_scrolls_into_view_on_navigation():
+    service = _FakeService()
+    screen = DashboardScreen(service=service)
+    app = _HeadlessApp(screen)
+
+    async with app.run_test(size=(120, 12)) as pilot:
+        await pilot.pause()
+        board = screen.query_one("#board")
+        assert board.scroll_y == 0
+        for _ in range(12):
+            screen.action_select_next()
+        await pilot.pause()
+        assert screen.selected_key == "GOOGL"
+        assert screen._cards["GOOGL"].has_class("selected")
+        assert board.scroll_y > 0
+
+
+@pytest.mark.asyncio
+async def test_selected_stays_visible_when_detail_panel_opens_at_80x24():
+    service = _FakeService()
+    screen = DashboardScreen(service=service)
+    app = _HeadlessApp(screen)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        for _ in range(6):
+            screen.action_select_next()
+        screen.action_toggle_detail()
+        await pilot.pause()
+        await pilot.pause()
+        board = screen.query_one("#board")
+        for _ in range(3):
+            card = screen._cards[screen.selected_key]
+            assert screen.selected_key == "NVDA"
+            assert card.region.y >= board.region.y
+            assert card.region.bottom <= board.region.bottom
+            await screen.action_toggle_layout()
+            await pilot.pause()
+            await pilot.pause()
+
+
+@pytest.mark.asyncio
+async def test_alert_and_selection_classes_in_all_layouts_with_panel_open():
+    service = _DetailFakeService()
+    service.alerted_assets = frozenset({"bitcoin"})
+    service.last_cycle_alerts = [
+        Alert("bitcoin", "percent_change_abs", "BTC: +10.00% em 24h", 100)
+    ]
+    service.last_alert_cycle_id = 1
+    screen = DashboardScreen(service=service)
+    screen.notify = lambda message, **kwargs: None
+    app = _HeadlessApp(screen)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        panel = screen.query_one("#detail-panel", Static)
+        screen.action_toggle_detail()
+        await pilot.pause()
+        for layout in ("professional", "compact", "comfortable"):
+            assert screen._layout == layout
+            for width in (80, 104, 136, 160):
+                await pilot.resize_terminal(width, 24)
+                await pilot.pause()
+                assert len(screen._cards) == 2
+                assert panel.has_class("open")
+                assert panel.size.height == 10
+                bitcoin_card = screen._cards["bitcoin"]
+                assert bitcoin_card.has_class("alert")
+                assert bitcoin_card.has_class("selected")
+                assert not screen._cards["NVDA"].has_class("alert")
+                assert not screen._cards["NVDA"].has_class("selected")
+            await screen.action_toggle_layout()
+            await pilot.pause()
+
+
+@pytest.mark.asyncio
+async def test_dashboard_app_keys_move_selection_and_toggle_detail(monkeypatch):
+    app = main_module.DashboardApp()
+
+    async def noop(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(app._service, "start", noop)
+    monkeypatch.setattr(app._service, "stop", noop)
+    monkeypatch.setattr(app._service, "refresh_all", noop)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        screen = app.screen
+        assert isinstance(screen, DashboardScreen)
+        footer = screen.query_one(Footer)
+        assert footer.size.height == 1
+        assert footer.size.width <= 80
+        panel = screen.query_one("#detail-panel", Static)
+        assert not panel.has_class("open")
+        assert screen.selected_key == "bitcoin"
+
+        await pilot.press("j")
+        await pilot.pause()
+        assert screen.selected_key == "ethereum"
+        await pilot.press("k")
+        await pilot.pause()
+        assert screen.selected_key == "bitcoin"
+        await pilot.press("down")
+        await pilot.pause()
+        assert screen.selected_key == "ethereum"
+        await pilot.press("up")
+        await pilot.pause()
+        assert screen.selected_key == "bitcoin"
+
+        await pilot.press("enter")
+        await pilot.pause()
+        assert panel.has_class("open")
+        assert panel.size.height == 10
+        assert "BTC" in panel.renderable.plain
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not panel.has_class("open")
+        assert panel.size.height == 0

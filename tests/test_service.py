@@ -205,10 +205,16 @@ async def test_refresh_all_seeds_canonical_bars_with_live_close(monkeypatch):
     assert len(svc.get_bars("bitcoin")) == service_module.MAX_PRICE_HISTORY
 
     detail = svc.get_detail_data("bitcoin")
-    assert detail["spec"].key == "bitcoin"
-    assert detail["quote"].price == 50000.0
-    assert detail["bars"] == svc.get_bars("bitcoin")
-    assert detail["indicators"].signal is not None
+    assert detail.spec.key == "bitcoin"
+    assert detail.quote.price == 50000.0
+    assert detail.bars == svc.get_bars("bitcoin")
+    assert detail.indicators.signal is not None
+
+    missing = svc.get_detail_data("unknown")
+    assert missing.spec is None
+    assert missing.quote is None
+    assert missing.bars == []
+    assert missing.indicators.signal is None
 
 
 def test_update_asset_merges_live_bucket_and_respects_ohlc_rules():

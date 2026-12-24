@@ -83,6 +83,39 @@ AssetCard.alert {
     background: #2f1d10;
 }
 
+/* Selection: cyan accent/tint; both alert + selected keeps both visuals */
+.pro-row.selected {
+    background: #102a3a;
+    text-style: bold;
+}
+
+AssetCard.selected {
+    background: #102a3a;
+    border: round #22d3ee;
+}
+
+.pro-row.alert.selected {
+    background: #33291a;
+}
+
+AssetCard.alert.selected {
+    background: #33291a;
+    border: round #22d3ee;
+}
+
+/* Asset detail panel: fixed 10 lines between board and status bar */
+#detail-panel {
+    display: none;
+    height: 10;
+    padding: 0 1;
+    background: #0b1220;
+    color: #e2e8f0;
+}
+
+#detail-panel.open {
+    display: block;
+}
+
 .card-spacer {
     width: 1fr;
     height: 1;

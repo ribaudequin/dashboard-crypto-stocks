@@ -80,3 +80,25 @@ def test_app_binds_w_to_watchlist_reload():
         and binding.show
         for binding in main_module.DashboardApp.BINDINGS
     )
+
+
+def test_detail_and_selection_bindings():
+    """Enter/Esc are shown in the footer; arrows and j/k stay hidden and win focus."""
+    bindings = {binding.key: binding for binding in main_module.DashboardApp.BINDINGS}
+    assert bindings["enter"].action == "toggle_detail"
+    assert bindings["enter"].show is True
+    assert bindings["escape"].action == "close_detail"
+    assert bindings["escape"].show is True
+    for key, action in (
+        ("up", "select_previous"),
+        ("down", "select_next"),
+        ("k", "select_previous"),
+        ("j", "select_next"),
+    ):
+        binding = bindings[key]
+        assert binding.action == action
+        assert binding.show is False
+        assert binding.priority is True
+
+    shown = [binding.key for binding in main_module.DashboardApp.BINDINGS if binding.show]
+    assert set(shown) == {"r", "c", "w", "q", "enter", "escape"}

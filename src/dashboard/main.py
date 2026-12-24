@@ -70,6 +70,12 @@ class DashboardApp(App):
         Binding("c", "toggle_layout", "Layout", show=True),
         Binding("w", "reload_watchlist", "Watchlist", show=True),
         Binding("q", "quit", "Quit", show=True),
+        Binding("enter", "toggle_detail", "Detail", show=True),
+        Binding("escape", "close_detail", "Close", show=True),
+        Binding("up", "select_previous", "Prev", show=False, priority=True),
+        Binding("down", "select_next", "Next", show=False, priority=True),
+        Binding("k", "select_previous", "Prev", show=False, priority=True),
+        Binding("j", "select_next", "Next", show=False, priority=True),
     ]
 
     def __init__(self) -> None:
@@ -100,6 +106,28 @@ class DashboardApp(App):
         screen = self.screen
         if screen is not None and hasattr(screen, "action_reload_watchlist"):
             await screen.action_reload_watchlist()
+
+    def _run_screen_action(self, action: str) -> None:
+        screen = self.screen
+        handler = getattr(screen, action, None) if screen is not None else None
+        if callable(handler):
+            handler()
+
+    def action_select_next(self) -> None:
+        """Move asset selection down via 'down' or 'j'."""
+        self._run_screen_action("action_select_next")
+
+    def action_select_previous(self) -> None:
+        """Move asset selection up via 'up' or 'k'."""
+        self._run_screen_action("action_select_previous")
+
+    def action_toggle_detail(self) -> None:
+        """Open or close the detail panel via Enter."""
+        self._run_screen_action("action_toggle_detail")
+
+    def action_close_detail(self) -> None:
+        """Close the detail panel via Escape."""
+        self._run_screen_action("action_close_detail")
 
     def action_quit(self) -> None:
         """Quit the application via keybinding 'q'."""

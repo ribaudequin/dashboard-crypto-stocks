@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Sequence
 
 from dashboard.alerts import Alert, AlertEngine, AlertState
-from dashboard.analysis import compute_indicators
+from dashboard.analysis import IndicatorSet, compute_indicators
 from dashboard.api.coingecko import fetch_crypto_quotes
 from dashboard.api.yfinance import fetch_stock_quotes
 from dashboard.config import (
@@ -69,6 +69,16 @@ class ServiceState:
     _last_cycle_start: Optional[float] = None
     _last_cycle_end: Optional[float] = None
     _cycle_in_progress: bool = False
+
+
+@dataclass(frozen=True)
+class DetailData:
+    """Detail panel payload for one asset."""
+
+    spec: Optional[AssetSpec]
+    quote: Optional[Quote]
+    bars: list[Bar]
+    indicators: IndicatorSet
 
 
 def _source_for_spec(spec: Optional[AssetSpec]) -> str:
@@ -731,19 +741,19 @@ class DashboardService:
         """Return bar closes for an asset, optionally limited to the last n."""
         return [bar.close for bar in self.get_bars(key, n)]
 
-    def get_detail_data(self, key: str) -> dict[str, Any]:
-        """Expose spec, quote, canonical bars and shared indicators for one asset."""
+    def get_detail_data(self, key: str) -> DetailData:
+        """Expose spec, quote, last 60 canonical bars and shared indicators."""
         spec = next(
             (item for item in self._watchlist.all_specs() if item.key == key),
             None,
         )
-        bars = self.get_bars(key)
-        return {
-            "spec": spec,
-            "quote": self.get_quote(key),
-            "bars": bars,
-            "indicators": compute_indicators(bars),
-        }
+        bars = self.get_bars(key, MAX_PRICE_HISTORY)
+        return DetailData(
+            spec=spec,
+            quote=self.get_quote(key),
+            bars=bars,
+            indicators=compute_indicators(bars),
+        )
 
     def is_cycle_in_progress(self) -> bool:
         """Whether a refresh cycle is currently running."""
