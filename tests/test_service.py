@@ -152,6 +152,24 @@ async def test_refresh_all_records_cycle_end(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_refresh_all_times_out_stuck_cycle(monkeypatch, caplog):
+    """A stuck refresh cycle is cancelled by the watchdog and frees the service."""
+    async def stuck_cycle():
+        await asyncio.sleep(10)
+
+    svc = DashboardService()
+    monkeypatch.setattr(svc, "_run_cycle", stuck_cycle)
+    monkeypatch.setattr(service_module, "REFRESH_CYCLE_TIMEOUT_SECONDS", 0.01)
+
+    caplog.set_level("ERROR")
+    await svc.refresh_all()
+
+    assert svc.is_cycle_in_progress() is False
+    assert svc.last_cycle_end() is not None
+    assert "Refresh cycle timed out" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_refresh_all_seeds_canonical_bars_with_live_close(monkeypatch):
     """API series are resampled into capped canonical bars and the live price merges."""
     now_ts = int(time.time())

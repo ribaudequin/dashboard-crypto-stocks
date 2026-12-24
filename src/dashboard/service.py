@@ -344,8 +344,9 @@ class DashboardService:
             self._cycle_done.clear()
 
         try:
-            async with asyncio.timeout(REFRESH_CYCLE_TIMEOUT_SECONDS):
-                await self._run_cycle()
+            await asyncio.wait_for(
+                self._run_cycle(), timeout=REFRESH_CYCLE_TIMEOUT_SECONDS
+            )
         except asyncio.TimeoutError:
             logger.error("Refresh cycle timed out after %ds", REFRESH_CYCLE_TIMEOUT_SECONDS)
         except Exception as exc:  # noqa: BLE001

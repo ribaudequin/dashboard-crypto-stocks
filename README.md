@@ -219,6 +219,8 @@ source .venv/bin/activate
 pytest
 ```
 
+CI (`.github/workflows/ci.yml`) runs `python -m compileall -q src` and the full test suite on Python 3.10 and 3.12 for every push and pull request.
+
 ## License
 
 MIT
