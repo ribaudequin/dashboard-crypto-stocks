@@ -11,12 +11,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
+from dashboard.alerts import Alert, AlertState
 from dashboard.config import APP_DIR_NAME, default_history_path
 from dashboard.series import SOURCE_INTERVALS, Bar
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 HISTORY_RETENTION_DAYS = 30
 PRUNE_INTERVAL_SECONDS = 24 * 3600
 SEED_REFRESH_INTERVAL_SECONDS = 3600
@@ -57,8 +58,25 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    message TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    UNIQUE (asset, kind, ts)
+);
+CREATE TABLE IF NOT EXISTS alert_state (
+    asset TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 0,
+    last_fired_ts INTEGER,
+    last_sign INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (asset, kind)
+);
 CREATE INDEX IF NOT EXISTS idx_prices_asset_ts ON prices(asset, ts);
 CREATE INDEX IF NOT EXISTS idx_bars_asset_ts ON bars(asset, ts);
+CREATE INDEX IF NOT EXISTS idx_alerts_ts ON alerts(ts);
 """
 
 
@@ -136,6 +154,18 @@ class HistoryStore:
                         "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                         (str(SCHEMA_VERSION),),
                     )
+                else:
+                    try:
+                        current_version = int(row["value"])
+                    except (TypeError, ValueError):
+                        current_version = 0
+                    if current_version < SCHEMA_VERSION:
+                        # Tables are added by the idempotent schema script;
+                        # only the version marker needs bumping.
+                        conn.execute(
+                            "UPDATE meta SET value = ? WHERE key = 'schema_version'",
+                            (str(SCHEMA_VERSION),),
+                        )
                 conn.commit()
             except Exception:
                 conn.close()
@@ -274,6 +304,179 @@ class HistoryStore:
             with conn:
                 self._upsert_snapshots_locked(conn, snapshots)
 
+    @staticmethod
+    def _upsert_alerts_locked(
+        conn: sqlite3.Connection, alerts: Sequence[Alert]
+    ) -> None:
+        for alert in alerts:
+            conn.execute(
+                """
+                INSERT INTO alerts(asset, kind, message, ts)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(asset, kind, ts) DO UPDATE SET
+                    message = excluded.message
+                """,
+                (alert.asset, alert.kind, alert.message, int(alert.ts)),
+            )
+
+    @staticmethod
+    def _upsert_alert_states_locked(
+        conn: sqlite3.Connection, states: Sequence[AlertState]
+    ) -> None:
+        for state in states:
+            conn.execute(
+                """
+                INSERT INTO alert_state(asset, kind, active, last_fired_ts, last_sign)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(asset, kind) DO UPDATE SET
+                    active = excluded.active,
+                    last_fired_ts = excluded.last_fired_ts,
+                    last_sign = excluded.last_sign
+                """,
+                (
+                    state.asset,
+                    state.kind,
+                    int(bool(state.active)),
+                    None
+                    if state.last_fired_ts is None
+                    else int(state.last_fired_ts),
+                    int(state.last_sign),
+                ),
+            )
+
+    def upsert_alert_event(self, alert: Alert) -> None:
+        """Insert one alert event; duplicates by (asset, kind, ts) update text."""
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                self._upsert_alerts_locked(conn, [alert])
+
+    def save_alert_state(self, state: AlertState) -> None:
+        """Insert or replace one (asset, kind) alert state row."""
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                self._upsert_alert_states_locked(conn, [state])
+
+    def save_alert_states(self, states: Sequence[AlertState]) -> None:
+        """Insert or replace several alert state rows in one transaction."""
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                self._upsert_alert_states_locked(conn, states)
+
+    def get_alert_state(
+        self, asset: str, kind: str
+    ) -> Optional[AlertState]:
+        """Return one alert state row, or None when missing."""
+        with self._lock:
+            conn = self._connection()
+            row = conn.execute(
+                """
+                SELECT asset, kind, active, last_fired_ts, last_sign
+                FROM alert_state
+                WHERE asset = ? AND kind = ?
+                """,
+                (asset, kind),
+            ).fetchone()
+        if row is None:
+            return None
+        return AlertState(
+            asset=row["asset"],
+            kind=row["kind"],
+            active=bool(row["active"]),
+            last_fired_ts=row["last_fired_ts"],
+            last_sign=row["last_sign"],
+        )
+
+    def get_alert_states(
+        self, assets: Optional[Sequence[str]] = None
+    ) -> list[AlertState]:
+        """Return alert state rows, optionally limited to the given assets."""
+        with self._lock:
+            conn = self._connection()
+            if assets is None:
+                rows = conn.execute(
+                    """
+                    SELECT asset, kind, active, last_fired_ts, last_sign
+                    FROM alert_state
+                    ORDER BY asset, kind
+                    """
+                ).fetchall()
+            else:
+                keys = list(assets)
+                if not keys:
+                    return []
+                placeholders = ", ".join("?" for _ in keys)
+                rows = conn.execute(
+                    f"""
+                    SELECT asset, kind, active, last_fired_ts, last_sign
+                    FROM alert_state
+                    WHERE asset IN ({placeholders})
+                    ORDER BY asset, kind
+                    """,  # noqa: S608 - placeholders only
+                    keys,
+                ).fetchall()
+        return [
+            AlertState(
+                asset=row["asset"],
+                kind=row["kind"],
+                active=bool(row["active"]),
+                last_fired_ts=row["last_fired_ts"],
+                last_sign=row["last_sign"],
+            )
+            for row in rows
+        ]
+
+    def recent_alerts(
+        self, asset: Optional[str] = None, limit: int = 100
+    ) -> list[Alert]:
+        """Return the latest alerts (oldest first), optionally per asset."""
+        if limit <= 0:
+            return []
+        with self._lock:
+            conn = self._connection()
+            if asset is None:
+                rows = conn.execute(
+                    """
+                    SELECT asset, kind, message, ts
+                    FROM alerts
+                    ORDER BY ts DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (int(limit),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT asset, kind, message, ts
+                    FROM alerts
+                    WHERE asset = ?
+                    ORDER BY ts DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (asset, int(limit)),
+                ).fetchall()
+        return [
+            Alert(
+                asset=row["asset"],
+                kind=row["kind"],
+                message=row["message"],
+                ts=row["ts"],
+            )
+            for row in reversed(rows)
+        ]
+
+    def prune_alerts(self, before_ts: int) -> int:
+        """Delete alerts with ts < before_ts; alert_state is kept."""
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                cursor = conn.execute(
+                    "DELETE FROM alerts WHERE ts < ?", (int(before_ts),)
+                )
+                return cursor.rowcount if cursor.rowcount > 0 else 0
+
     def record_cycle(
         self,
         results: Mapping[str, Any],
@@ -285,16 +488,15 @@ class HistoryStore:
         alerts: Sequence[Any] = (),
         alert_states: Sequence[Any] = (),
     ) -> None:
-        """Persist one cycle's prices, bars and snapshots in one transaction.
+        """Persist one cycle's prices, bars, snapshots, alerts and states.
 
         `bars` may be explicit BarRecord rows or an asset mapping (source is
         inferred from results when possible). `snapshots` may be explicit
         SnapshotRecord rows or an asset mapping (ts defaults to `now`, close
-        defaults to the result quote price). alerts/alert_states are accepted
-        for the Phase 5 contract and ignored in schema version 1.
+        defaults to the result quote price). `alerts` and `alert_states` are
+        persisted in the same transaction as the rest of the cycle.
         """
         cycle_ts = _epoch_seconds(now)
-        del alerts, alert_states  # Reserved for the Phase 5 migration.
 
         bar_records: list[BarRecord] = []
         if isinstance(bars, Mapping):
@@ -344,6 +546,8 @@ class HistoryStore:
                     )
                 self._upsert_prices_locked(conn, prices)
                 self._upsert_snapshots_locked(conn, snapshot_records)
+                self._upsert_alerts_locked(conn, alerts)
+                self._upsert_alert_states_locked(conn, alert_states)
 
     def latest_snapshot_before(
         self, asset: str, ts: int
@@ -484,7 +688,7 @@ class HistoryStore:
     @staticmethod
     def _prune_locked(conn: sqlite3.Connection, before_ts: int) -> int:
         deleted = 0
-        for table in ("prices", "bars", "snapshots"):
+        for table in ("prices", "bars", "snapshots", "alerts"):
             cursor = conn.execute(
                 f"DELETE FROM {table} WHERE ts < ?",  # noqa: S608 - fixed table names
                 (int(before_ts),),
@@ -493,7 +697,7 @@ class HistoryStore:
         return deleted
 
     def prune(self, before_ts: int) -> int:
-        """Delete prices/bars/snapshots with ts < before_ts, return row count."""
+        """Delete prices/bars/snapshots/alerts older than before_ts."""
         with self._lock:
             conn = self._connection()
             with conn:

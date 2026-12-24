@@ -2,11 +2,14 @@
 
 import asyncio
 import time
+from datetime import datetime, timezone
 
 import pytest
 from textual.app import App
 
 from dashboard import service as service_module
+from dashboard.alerts import Alert
+from dashboard.models import Quote
 from dashboard.screens import DashboardScreen
 from dashboard.series import Bar
 from dashboard.service import DashboardService
@@ -367,3 +370,185 @@ async def test_headless_restart_loads_db_bars_before_api(monkeypatch, tmp_path):
     finally:
         release.set()
         await service.stop()
+
+
+class _AlertFakeService(_FakeService):
+    def __init__(self):
+        super().__init__()
+        self.alerted_assets = frozenset()
+        self.last_cycle_alerts = []
+        self.last_alert_cycle_id = 0
+
+
+def _alert_notices(notices):
+    return [
+        item
+        for item in notices
+        if "alerta(s)" in str(item[1].get("title", ""))
+    ]
+
+
+@pytest.mark.asyncio
+async def test_alert_class_applied_cleared_and_toast_once_per_cycle():
+    """Alert highlight follows service state; toast fires once per cycle id."""
+    service = _AlertFakeService()
+    service.alerted_assets = frozenset({"bitcoin"})
+    service.last_cycle_alerts = [
+        Alert("bitcoin", "percent_change_abs", "BTC: +10.00% em 24h", 100)
+    ]
+    service.last_alert_cycle_id = 1
+    screen = DashboardScreen(service=service)
+    notices = []
+    screen.notify = lambda message, **kwargs: notices.append((message, kwargs))
+    app = _HeadlessApp(screen)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        assert screen._cards["bitcoin"].has_class("alert")
+        assert not screen._cards["ethereum"].has_class("alert")
+        alerts_shown = _alert_notices(notices)
+        assert len(alerts_shown) == 1
+        assert alerts_shown[0][0] == "BTC: +10.00% em 24h"
+        assert alerts_shown[0][1]["title"] == "1 alerta(s)"
+
+        # Toggle/rebuild in the same cycle: highlight kept, no extra toast.
+        await screen.action_toggle_layout()
+        await pilot.pause()
+        assert screen._layout == "compact"
+        assert screen._cards["bitcoin"].has_class("alert")
+        assert not screen._cards["ethereum"].has_class("alert")
+        assert len(_alert_notices(notices)) == 1
+
+        await screen.action_toggle_layout()
+        await pilot.pause()
+        assert screen._cards["bitcoin"].has_class("alert")
+        assert len(_alert_notices(notices)) == 1
+
+        # Next cycle without alerts clears the highlight and adds no toast.
+        service.alerted_assets = frozenset()
+        service.last_cycle_alerts = []
+        service.last_alert_cycle_id = 2
+        screen._populate_assets()
+        assert not screen._cards["bitcoin"].has_class("alert")
+        assert len(_alert_notices(notices)) == 1
+
+        # A later alerting cycle shows one new toast.
+        service.alerted_assets = frozenset({"bitcoin"})
+        service.last_cycle_alerts = [
+            Alert("bitcoin", "percent_change_abs", "BTC: +6.00% em 24h", 200)
+        ]
+        service.last_alert_cycle_id = 3
+        screen._populate_assets()
+        assert screen._cards["bitcoin"].has_class("alert")
+        assert len(_alert_notices(notices)) == 2
+
+
+@pytest.mark.asyncio
+async def test_alert_highlight_in_all_layouts_and_widths():
+    service = _AlertFakeService()
+    service.alerted_assets = frozenset({"bitcoin"})
+    service.last_cycle_alerts = [
+        Alert("bitcoin", "percent_change_abs", "BTC: +10.00% em 24h", 100)
+    ]
+    service.last_alert_cycle_id = 1
+    screen = DashboardScreen(service=service)
+    notices = []
+    screen.notify = lambda message, **kwargs: notices.append((message, kwargs))
+    app = _HeadlessApp(screen)
+
+    async with app.run_test(size=(80, 30)) as pilot:
+        await pilot.pause()
+        for layout in ("professional", "compact", "comfortable"):
+            assert screen._layout == layout
+            for width in (80, 104, 117, 136, 160):
+                await pilot.resize_terminal(width, 30)
+                await pilot.pause()
+                assert len(screen._cards) == 13
+                assert screen._cards["bitcoin"].has_class("alert")
+                assert not screen._cards["ethereum"].has_class("alert")
+            await screen.action_toggle_layout()
+            await pilot.pause()
+        assert len(_alert_notices(notices)) == 1
+
+
+@pytest.mark.asyncio
+async def test_service_cycle_notifies_once_and_ui_actions_do_not_reevaluate(
+    monkeypatch,
+):
+    """One service cycle = one evaluation; toggle/resize/rebuild add no alerts."""
+    notifier_calls = []
+
+    async def notifier(title, body):
+        notifier_calls.append((title, body))
+
+    change_percentages = [1.0, 10.0, 10.0]
+    quota = {"index": 0}
+
+    def make_quote(percent):
+        return Quote(
+            symbol="BTC",
+            name="Bitcoin",
+            price=100.0,
+            change_24h=percent,
+            change_percent_24h=percent,
+            updated_at=datetime.now(timezone.utc),
+            source="coingecko",
+        )
+
+    async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
+        index = min(quota["index"], len(change_percentages) - 1)
+        quota["index"] += 1
+        return {"bitcoin": make_quote(change_percentages[index])}, {}
+
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
+        return {}, {}
+
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+
+    watchlist = Watchlist(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),),
+        stocks=(),
+        alerts=AlertRules(percent_change_abs=5.0),
+        source="file",
+    )
+    service = DashboardService(watchlist=watchlist, notifier=notifier)
+    screen = DashboardScreen(service=service)
+    screen.notify = lambda message, **kwargs: None
+    app = _HeadlessApp(screen)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        for _ in range(100):
+            if service.last_alert_cycle_id >= 1:
+                break
+            await pilot.pause()
+            await asyncio.sleep(0.01)
+        assert service.last_alert_cycle_id == 1
+        assert notifier_calls == []
+
+        await screen.action_refresh()
+        await pilot.pause()
+        assert service.last_alert_cycle_id == 2
+        assert notifier_calls == [("Dashboard: 1 alerta(s)", "BTC: +10.00% em 24h")]
+        assert screen._cards["bitcoin"].has_class("alert")
+
+        await screen.action_toggle_layout()
+        await pilot.pause()
+        assert screen._cards["bitcoin"].has_class("alert")
+        await screen.action_toggle_layout()
+        await pilot.pause()
+        assert screen._cards["bitcoin"].has_class("alert")
+        await pilot.resize_terminal(80, 24)
+        await pilot.pause()
+        await screen._request_rebuild()
+        await pilot.pause()
+        assert service.last_alert_cycle_id == 2
+        assert len(notifier_calls) == 1
+        assert screen._cards["bitcoin"].has_class("alert")
+
+        # Manual refresh evaluates once more; the repeated edge stays quiet.
+        await screen.action_refresh()
+        await pilot.pause()
+        assert service.last_alert_cycle_id == 3
+        assert len(notifier_calls) == 1
+        assert not screen._cards["bitcoin"].has_class("alert")

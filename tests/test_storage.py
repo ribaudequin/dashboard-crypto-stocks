@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from dashboard.alerts import Alert, AlertState
 from dashboard.series import Bar
 from dashboard.storage import (
     SCHEMA_VERSION,
@@ -53,18 +54,25 @@ def test_schema_version_tables_pragmas_and_close_idempotent(store):
     version = conn.execute(
         "SELECT value FROM meta WHERE key = 'schema_version'"
     ).fetchone()
-    assert SCHEMA_VERSION == 1
-    assert version["value"] == "1"
+    assert SCHEMA_VERSION == 2
+    assert version["value"] == "2"
     tables = {
         row["name"]
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
-    assert {"prices", "bars", "snapshots", "meta"} <= tables
+    assert {
+        "prices",
+        "bars",
+        "snapshots",
+        "meta",
+        "alerts",
+        "alert_state",
+    } <= tables
     indexes = {
         row["name"]
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
     }
-    assert {"idx_prices_asset_ts", "idx_bars_asset_ts"} <= indexes
+    assert {"idx_prices_asset_ts", "idx_bars_asset_ts", "idx_alerts_ts"} <= indexes
     assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
     store.close()
     store.close()
@@ -158,17 +166,19 @@ def test_snapshots_upsert_conflict_and_strict_latest_before(store):
     assert store.latest_snapshot_before("bitcoin", 201).ts == 200
 
 
-def test_record_cycle_accepts_mapping_shapes_and_ignores_alerts_phase5(store):
+def test_record_cycle_accepts_mapping_shapes_and_persists_alerts(store):
     quote = SimpleNamespace(source="coingecko", price=50000.0)
     bar = _bar(ts=3600, close=49000.0)
+    alert = Alert("bitcoin", "rsi_high", "BTC: RSI 74 (sobrecomprado)", 7200)
+    state = AlertState("bitcoin", "rsi_high", active=True, last_fired_ts=7200)
     store.record_cycle(
         {"bitcoin": quote},
         {"bitcoin": [bar]},
         [_price(ts=3600, price=50000.0)],
         {"bitcoin": {"signal": "COMPRA", "score": 2, "rsi": 60.0, "ema_gap": 0.5}},
         7200,
-        alerts=[object()],
-        alert_states=[object()],
+        alerts=[alert],
+        alert_states=[state],
     )
 
     assert store.recent_bars("bitcoin", 10) == [bar]
@@ -177,7 +187,12 @@ def test_record_cycle_accepts_mapping_shapes_and_ignores_alerts_phase5(store):
     assert snapshot.ts == 7200
     assert snapshot.close == 50000.0
     assert snapshot.signal == "COMPRA"
-
+    assert store.recent_alerts() == [alert]
+    stored_state = store.get_alert_state("bitcoin", "rsi_high")
+    assert stored_state is not None
+    assert stored_state.active is True
+    assert stored_state.last_fired_ts == 7200
+    assert stored_state.last_sign == 0
     store.record_cycle(
         {"bitcoin": quote},
         [
@@ -290,3 +305,219 @@ def test_open_rejects_invalid_path(tmp_path):
     store = HistoryStore(blocker / "history.db")
     with pytest.raises((OSError, sqlite3.Error)):
         store.open()
+
+
+def _alert(asset="bitcoin", kind="rsi_high", message="BTC: RSI 74 (sobrecomprado)", ts=100):
+    return Alert(asset=asset, kind=kind, message=message, ts=ts)
+
+
+def _alert_state(
+    asset="bitcoin",
+    kind="rsi_high",
+    *,
+    active=True,
+    last_fired_ts=100,
+    last_sign=0,
+):
+    return AlertState(
+        asset=asset,
+        kind=kind,
+        active=active,
+        last_fired_ts=last_fired_ts,
+        last_sign=last_sign,
+    )
+
+
+_V1_SCHEMA = """
+CREATE TABLE prices (
+    asset TEXT NOT NULL,
+    source TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('seed','live')),
+    price REAL NOT NULL,
+    synthetic_ts INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (asset, source, ts)
+);
+CREATE TABLE bars (
+    asset TEXT NOT NULL,
+    source TEXT NOT NULL,
+    interval_seconds INTEGER NOT NULL,
+    ts INTEGER NOT NULL,
+    close REAL NOT NULL,
+    high REAL,
+    low REAL,
+    has_ohlc INTEGER NOT NULL DEFAULT 0,
+    synthetic_ts INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (asset, interval_seconds, ts)
+);
+CREATE TABLE snapshots (
+    asset TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    signal TEXT,
+    score INTEGER,
+    close REAL,
+    rsi REAL,
+    ema_gap REAL,
+    PRIMARY KEY (asset, ts)
+);
+CREATE TABLE meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE INDEX idx_prices_asset_ts ON prices(asset, ts);
+CREATE INDEX idx_bars_asset_ts ON bars(asset, ts);
+INSERT INTO meta(key, value) VALUES('schema_version', '1');
+INSERT INTO prices(asset, source, ts, kind, price, synthetic_ts)
+VALUES('bitcoin', 'coingecko', 100, 'live', 50000.0, 0);
+INSERT INTO snapshots(asset, ts, signal, score, close, rsi, ema_gap)
+VALUES('bitcoin', 100, 'COMPRA', 2, 50000.0, 55.0, 1.2);
+"""
+
+
+def test_migrates_v1_database_to_v2_preserving_data(tmp_path):
+    path = tmp_path / "v1.db"
+    conn = sqlite3.connect(str(path))
+    conn.executescript(_V1_SCHEMA)
+    conn.commit()
+    conn.close()
+
+    store = HistoryStore(path)
+    store.open()
+    try:
+        version = store._conn.execute(
+            "SELECT value FROM meta WHERE key = 'schema_version'"
+        ).fetchone()
+        assert version["value"] == "2"
+        tables = {
+            row["name"]
+            for row in store._conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        assert {"alerts", "alert_state"} <= tables
+        indexes = {
+            row["name"]
+            for row in store._conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index'"
+            )
+        }
+        assert "idx_alerts_ts" in indexes
+
+        # Existing v1 rows survive the migration.
+        assert store.recent_prices("bitcoin", 10)[0].price == 50000.0
+        assert store.latest_snapshot_before("bitcoin", 101).signal == "COMPRA"
+
+        # New Phase 5 tables are usable immediately.
+        store.upsert_alert_event(_alert(ts=200))
+        store.save_alert_state(_alert_state(last_fired_ts=200))
+        assert [a.ts for a in store.recent_alerts()] == [200]
+        assert store.get_alert_state("bitcoin", "rsi_high").last_fired_ts == 200
+    finally:
+        store.close()
+
+
+def test_alert_events_and_state_persist_across_reopen(tmp_path):
+    path = tmp_path / "history.db"
+    store = HistoryStore(path)
+    store.open()
+    try:
+        store.upsert_alert_event(_alert(ts=100, message="first"))
+        store.upsert_alert_event(_alert(ts=100, message="updated"))
+        alerts = store.recent_alerts()
+        assert len(alerts) == 1
+        assert alerts[0].message == "updated"
+        assert alerts[0].kind == "rsi_high"
+
+        store.upsert_alert_event(_alert(ts=200, message="second"))
+        assert [a.ts for a in store.recent_alerts()] == [100, 200]
+        assert [a.ts for a in store.recent_alerts("bitcoin", 1)] == [200]
+        assert store.recent_alerts("ethereum") == []
+        assert store.recent_alerts(limit=0) == []
+
+        assert store.get_alert_state("bitcoin", "rsi_high") is None
+        store.save_alert_state(
+            _alert_state(active=True, last_fired_ts=200, last_sign=0)
+        )
+        state = store.get_alert_state("bitcoin", "rsi_high")
+        assert state is not None
+        assert state.active is True
+        assert state.last_fired_ts == 200
+
+        store.save_alert_states(
+            [
+                _alert_state(
+                    kind="ema_cross",
+                    active=False,
+                    last_fired_ts=None,
+                    last_sign=1,
+                )
+            ]
+        )
+    finally:
+        store.close()
+
+    reopened = HistoryStore(path)
+    reopened.open()
+    try:
+        state = reopened.get_alert_state("bitcoin", "rsi_high")
+        assert state is not None
+        assert state.active is True
+        assert state.last_fired_ts == 200
+        ema_state = reopened.get_alert_state("bitcoin", "ema_cross")
+        assert ema_state is not None
+        assert ema_state.active is False
+        assert ema_state.last_fired_ts is None
+        assert ema_state.last_sign == 1
+    finally:
+        reopened.close()
+
+
+def test_alert_state_listing_filtering_and_pruning(store):
+    store.save_alert_states(
+        [
+            _alert_state("bitcoin", "rsi_high", active=True, last_fired_ts=500),
+            _alert_state("ethereum", "rsi_low", active=False, last_fired_ts=None),
+        ]
+    )
+    assert len(store.get_alert_states()) == 2
+    only_btc = store.get_alert_states(["bitcoin"])
+    assert [s.asset for s in only_btc] == ["bitcoin"]
+    assert store.get_alert_states([]) == []
+
+    store.upsert_alert_event(_alert(ts=100, message="old"))
+    store.upsert_alert_event(_alert(ts=500, message="recent"))
+
+    assert store.prune_alerts(200) == 1
+    assert [a.ts for a in store.recent_alerts()] == [500]
+    # alert_state rows are never pruned.
+    assert len(store.get_alert_states()) == 2
+
+    store.upsert_alert_event(_alert(ts=50, message="old again"))
+    assert store.prune(200) == 1
+    assert [a.ts for a in store.recent_alerts()] == [500]
+
+    now = 3_000_000
+    old_ts = now - 31 * 86400
+    store.upsert_alert_event(_alert(ts=old_ts, message="retention"))
+    assert store.prune_if_due(now) is True
+    assert old_ts not in [a.ts for a in store.recent_alerts(limit=100)]
+    assert len(store.get_alert_states()) == 2
+
+
+def test_record_cycle_alerts_and_states_roll_back_together(store):
+    quote = SimpleNamespace(source="coingecko", price=50000.0)
+    with pytest.raises(AttributeError):
+        store.record_cycle(
+            {"bitcoin": quote},
+            {"bitcoin": [_bar(ts=3600, close=49000.0)]},
+            [_price(ts=3600, price=50000.0)],
+            {"bitcoin": {"signal": "COMPRA"}},
+            7200,
+            alerts=[object()],
+            alert_states=[],
+        )
+
+    assert store.recent_bars("bitcoin", 10) == []
+    assert store.recent_prices("bitcoin", 10) == []
+    assert store.latest_snapshot_before("bitcoin", 8000) is None
+    assert store.recent_alerts() == []

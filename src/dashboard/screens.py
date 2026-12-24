@@ -90,6 +90,7 @@ class DashboardScreen(Screen):
         self._pro_widths: tuple[int, ...] = ()
         self._cols = 2
         self._rebuild_lock = asyncio.Lock()
+        self._last_toast_cycle_id: Optional[int] = None
 
     def _watchlist(self) -> Watchlist:
         """Return the service watchlist, or built-in defaults for lightweight fakes."""
@@ -250,9 +251,35 @@ class DashboardScreen(Screen):
 
     def _populate_assets(self) -> None:
         quotes = self._service.all_quotes()
+        alerted = set(getattr(self._service, "alerted_assets", None) or ())
         for key, card in self._cards.items():
             history = self._service.get_price_history(key)
             card.update_quote(quotes.get(key), history)
+            if hasattr(card, "set_class"):
+                card.set_class(key in alerted, "alert")
+        self._maybe_show_alert_toast()
+
+    def _maybe_show_alert_toast(self) -> None:
+        """Show one toast per evaluated cycle that produced alerts (render only)."""
+        alerts = list(getattr(self._service, "last_cycle_alerts", None) or ())
+        if not alerts:
+            return
+        cycle_id = int(getattr(self._service, "last_alert_cycle_id", 0) or 0)
+        if (
+            self._last_toast_cycle_id is not None
+            and cycle_id <= self._last_toast_cycle_id
+        ):
+            return
+        self._last_toast_cycle_id = cycle_id
+        lines = [
+            str(getattr(alert, "message", alert)) for alert in alerts[:5]
+        ]
+        self.notify(
+            "\n".join(lines),
+            title=f"{len(alerts)} alerta(s)",
+            severity="warning",
+            timeout=6,
+        )
 
     def _update_mode_texts(self) -> None:
         """Titles reflect the active layout (no decorative icons in table mode)."""

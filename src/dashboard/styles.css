@@ -74,6 +74,15 @@ AssetCard.compact {
     color: #e2e8f0;
 }
 
+/* Alert highlight: applied by the screen from service-produced alerts */
+.pro-row.alert {
+    background: #3a2410;
+}
+
+AssetCard.alert {
+    background: #2f1d10;
+}
+
 .card-spacer {
     width: 1fr;
     height: 1;

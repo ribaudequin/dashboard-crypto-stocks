@@ -1,14 +1,16 @@
 """Service layer: refresh orchestration, canonical bars, SQLite history."""
 
 import asyncio
+import inspect
 import json
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
+from dashboard.alerts import Alert, AlertEngine, AlertState
 from dashboard.analysis import compute_indicators
 from dashboard.api.coingecko import fetch_crypto_quotes
 from dashboard.api.yfinance import fetch_stock_quotes
@@ -22,6 +24,7 @@ from dashboard.config import (
     YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS,
 )
 from dashboard.models import Quote
+from dashboard.notifications import format_summary, send_desktop
 from dashboard.series import (
     SOURCE_INTERVALS,
     Bar,
@@ -34,6 +37,7 @@ from dashboard.storage import (
     BarRecord,
     HistoryStore,
     PriceRecord,
+    SnapshotRecord,
     open_default_store,
     seed_marker_is_due,
 )
@@ -96,11 +100,31 @@ def _persist_cycle_sync(
     snapshots: dict[str, dict[str, Any]],
     cycle_ts: int,
     seed_markers: dict[str, dict[str, Any]],
+    alerts: Sequence[Alert] = (),
+    alert_states: Sequence[AlertState] = (),
 ) -> None:
-    store.record_cycle(results, bar_records, price_records, snapshots, cycle_ts)
+    store.record_cycle(
+        results,
+        bar_records,
+        price_records,
+        snapshots,
+        cycle_ts,
+        alerts=alerts,
+        alert_states=alert_states,
+    )
     for key, marker in seed_markers.items():
         store.set_meta(f"seeded:{key}", json.dumps(marker, sort_keys=True))
     store.prune_if_due(cycle_ts, retention_days=HISTORY_RETENTION_DAYS)
+
+
+def _read_alert_context_sync(
+    store: HistoryStore, keys: Sequence[str], cycle_ts: int
+) -> tuple[dict[str, Optional[SnapshotRecord]], list[AlertState]]:
+    snapshots = {
+        key: store.latest_snapshot_before(key, cycle_ts) for key in keys
+    }
+    states = store.get_alert_states(keys)
+    return snapshots, states
 
 
 def _prune_sync(store: HistoryStore, now_ts: int) -> None:
@@ -115,7 +139,12 @@ class DashboardService:
     breaking the UI.
     """
 
-    def __init__(self, watchlist: Optional[Watchlist] = None) -> None:
+    def __init__(
+        self,
+        watchlist: Optional[Watchlist] = None,
+        *,
+        notifier: Optional[Callable[[str, str], Any]] = None,
+    ) -> None:
         self._state = ServiceState()
         self._lock = asyncio.Lock()
         self._http_client = None  # set in start()
@@ -125,6 +154,12 @@ class DashboardService:
         self._history_store: Optional[HistoryStore] = None
         self._history_executor: Optional[ThreadPoolExecutor] = None
         self._persistence_error_logged = False
+        self._notifier = notifier or send_desktop
+        self._alert_engine = AlertEngine()
+        self._previous_snapshots: dict[str, SnapshotRecord] = {}
+        self._last_cycle_alerts: list[Alert] = []
+        self._alerted_assets: frozenset[str] = frozenset()
+        self._last_alert_cycle_id = 0
 
     @property
     def watchlist(self) -> Watchlist:
@@ -135,6 +170,21 @@ class DashboardService:
     def history_store(self) -> Optional[HistoryStore]:
         """Return the active history store, or None when disabled."""
         return self._history_store
+
+    @property
+    def last_cycle_alerts(self) -> list[Alert]:
+        """Alerts produced by the most recent evaluated cycle."""
+        return list(self._last_cycle_alerts)
+
+    @property
+    def alerted_assets(self) -> frozenset[str]:
+        """Asset keys that produced an alert in the most recent cycle."""
+        return self._alerted_assets
+
+    @property
+    def last_alert_cycle_id(self) -> int:
+        """Monotonic id of the most recent evaluated cycle (for toast dedupe)."""
+        return self._last_alert_cycle_id
 
     def _apply_spec_metadata(self, spec: Optional[AssetSpec], quote: Quote) -> Quote:
         """Copy display ticker/name from the watchlist onto a quote."""
@@ -418,6 +468,28 @@ class DashboardService:
                 "ema_gap": indicators.ema_gap,
             }
 
+        active_keys = [spec.key for spec in watchlist.all_specs()]
+        previous_snapshots = await self._load_alert_context(active_keys, cycle_ts)
+        alerts: list[Alert] = []
+        alert_states: list[AlertState] = []
+        rules = watchlist.alerts
+        for spec in watchlist.all_specs():
+            state = self._state.assets.get(spec.key)
+            if state is None or state.quote is None:
+                continue
+            evaluation = self._alert_engine.evaluate(
+                spec.key,
+                state.quote,
+                state.bars,
+                previous_snapshots.get(spec.key),
+                rules,
+                cycle_ts,
+            )
+            alerts.extend(evaluation.alerts)
+            alert_states.extend(evaluation.states)
+
+        self._remember_snapshots(snapshots)
+
         if self._history_store is not None:
             await self._run_db(
                 _persist_cycle_sync,
@@ -427,7 +499,54 @@ class DashboardService:
                 snapshots,
                 cycle_ts,
                 seed_markers,
+                alerts,
+                alert_states,
             )
+
+        self._last_cycle_alerts = alerts
+        self._alerted_assets = frozenset(alert.asset for alert in alerts)
+        self._last_alert_cycle_id += 1
+        if alerts:
+            await self._notify_alerts(alerts)
+
+    async def _load_alert_context(
+        self, keys: Sequence[str], cycle_ts: int
+    ) -> dict[str, Optional[SnapshotRecord]]:
+        """Read previous snapshots and alert state before any cycle writes."""
+        key_list = list(keys)
+        if self._history_store is not None and key_list:
+            result = await self._run_db(
+                _read_alert_context_sync, key_list, cycle_ts
+            )
+            if result is not _NO_STORE:
+                snapshots, states = result
+                self._alert_engine.replace_states(states)
+                return snapshots
+        return dict(self._previous_snapshots)
+
+    def _remember_snapshots(
+        self, snapshots: dict[str, dict[str, Any]]
+    ) -> None:
+        for asset, data in snapshots.items():
+            self._previous_snapshots[asset] = SnapshotRecord(
+                asset=asset,
+                ts=int(data.get("ts", 0)),
+                signal=data.get("signal"),
+                score=data.get("score"),
+                close=data.get("close"),
+                rsi=data.get("rsi"),
+                ema_gap=data.get("ema_gap"),
+            )
+
+    async def _notify_alerts(self, alerts: Sequence[Alert]) -> None:
+        """Send one summary notification; failures never break the cycle."""
+        title, body = format_summary(alerts)
+        try:
+            result = self._notifier(title, body)
+            if inspect.isawaitable(result):
+                await result
+        except Exception as exc:  # noqa: BLE001 - notifications are optional
+            logger.warning("Alert notification failed: %s", exc)
 
     async def set_watchlist(self, watchlist: Watchlist) -> None:
         """Swap the watchlist after any in-flight cycle, prune removed in-memory state.
@@ -446,6 +565,23 @@ class DashboardService:
                         for key, state in self._state.assets.items()
                         if key in specs_by_key
                     }
+                    active_keys = set(specs_by_key)
+                    self._alert_engine.prune(active_keys)
+                    self._previous_snapshots = {
+                        key: snap
+                        for key, snap in self._previous_snapshots.items()
+                        if key in active_keys
+                    }
+                    self._last_cycle_alerts = [
+                        alert
+                        for alert in self._last_cycle_alerts
+                        if alert.asset in active_keys
+                    ]
+                    self._alerted_assets = frozenset(
+                        key
+                        for key in self._alerted_assets
+                        if key in active_keys
+                    )
                     for key, state in self._state.assets.items():
                         if state.quote is not None:
                             state.quote = self._apply_spec_metadata(

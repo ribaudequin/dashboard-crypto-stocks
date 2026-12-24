@@ -14,6 +14,7 @@ A visually striking terminal (TUI) dashboard showing live prices for a configura
   - **Icon cards:** 2 columns, tall rounded cards with 8-bit pixel logos
 - **Real sparkline history:** 7 days for crypto (one batched CoinGecko `/coins/markets` call with `sparkline=true`) and 5 days for stocks (Yahoo `range=5d&interval=15m`), loaded at startup and refreshed every 60 s
 - **Technical signal:** each card shows ▲ COMPRA / ▼ VENDA / ■ MANTER from a composite score (RSI 14, EMA 9 vs 21, momentum, trend) on the price history — informational only, not financial advice
+- **Alerts:** evaluated once per refresh cycle (price thresholds, 24h % change, RSI high/low, signal change, EMA 9/21 cross) with edge-triggering and per-rule cooldown persisted in SQLite; alerted rows/cards are highlighted and one summary desktop notification is sent via `notify-send` when available
 - **Auto-refresh:** on startup and every 60 seconds, respecting free API rate limits (sequential, batched calls)
 - **Graceful degradation:** last known value kept when an API fails; per-asset error state
 - **Non-blocking:** network I/O runs outside the Textual event loop — UI never freezes
@@ -94,6 +95,23 @@ price_below = 90000
 
 Rules: asset keys are unique case-insensitively across crypto and stocks; one section may be empty, but both empty is invalid; unknown alert asset references and invalid ticker/name/alert values invalidate the file. Omit `[alerts]` to use the defaults above.
 
+## Alerts and notifications
+
+Alerts run inside the service after each successful refresh cycle (never from the UI):
+
+| Rule | Trigger |
+|------|---------|
+| `price_above` / `price_below` (per asset in `[[alerts.asset]]`) | price enters the threshold (fires again after it leaves and re-enters) |
+| `percent_change_abs` | `|24h % change| >= threshold` |
+| `rsi_high` / `rsi_low` | RSI(14) moves above `rsi_high` / below `rsi_low` |
+| `signal_change` | composite signal differs from the previous stored snapshot |
+| `ema_cross` | EMA 9 crosses above/below EMA 21 (zero/missing gap keeps the last sign) |
+
+- The first cycle with no previous snapshot, or with one older than `baseline_max_age_hours`, is a baseline cycle: state is saved but no alerts fire. A restart within 24 h resumes from the stored snapshot. Set `first_cycle_baseline = false` to evaluate the very first cycle.
+- Cooldown is per `(asset, rule)` (`cooldown_minutes`), persisted in SQLite (`alerts` / `alert_state` tables, schema v2), and survives restarts. If the database cannot be opened, the same state is kept in memory for the session.
+- One summary notification per alerting cycle is sent with `notify-send` (title `Dashboard: N alerta(s)`, body up to 5 lines). If `notify-send` is missing or fails, the dashboard continues normally.
+- In the UI, alerted rows/cards get an amber highlight, cleared on the next cycle without alerts, and a toast is shown once per alerting cycle.
+
 ## Project Structure
 
 ```
@@ -112,8 +130,12 @@ dashboard-crypto-stocks/
 │       │   ├── client.py   # Base async HTTP client (retry, circuit breaker)
 │       │   ├── coingecko.py # CoinGecko client (batched single call)
 │       │   └── yfinance.py # Yahoo Finance chart API client
-│       ├── service.py      # Refresh orchestration, cache, error state
-│       ├── analysis.py     # Technical signal (RSI, EMA, momentum, trend)
+│       ├── service.py      # Refresh orchestration, cache, alerts cycle, SQLite history
+│       ├── alerts.py       # Post-cycle alert rules, cooldown and state
+│       ├── notifications.py # One notify-send desktop summary per alerting cycle
+│       ├── storage.py      # SQLite history store (prices, bars, snapshots, alerts)
+│       ├── series.py       # Canonical price series and bar resampling
+│       ├── analysis.py     # Technical signal and indicators (RSI, EMA, MACD, Bollinger, ATR)
 │       ├── logos.py        # 8-bit pixel-art logos + brand accent colours
 │       ├── widgets.py      # Reusable widgets (table rows, asset cards, price format, sparklines)
 │       ├── screens.py      # Main dashboard screen layout

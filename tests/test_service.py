@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import pytest
 
 from dashboard import service as service_module
+from dashboard.alerts import KIND_PERCENT_CHANGE, Alert
 from dashboard.models import Quote
 from dashboard.series import Bar, PricePoint, PriceSeries
 from dashboard.service import DashboardService
@@ -724,3 +725,280 @@ async def test_mid_run_sqlite_error_disables_persistence_without_breaking_cycle(
         assert svc.get_quote("bitcoin").price == 123.0
     finally:
         await svc.stop()
+
+
+def _set_service_clock(monkeypatch, ts):
+    fixed = datetime.fromtimestamp(ts, tz=timezone.utc)
+
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return fixed.replace(tzinfo=None)
+            return fixed.astimezone(tz)
+
+    monkeypatch.setattr(service_module, "datetime", _FixedDatetime)
+
+
+def _bitcoin_alert_watchlist(alerts=None):
+    return Watchlist(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),),
+        stocks=(),
+        alerts=alerts or AlertRules(),
+        source="file",
+    )
+
+
+def _percent_sequence_fetch(changes):
+    state = {"index": 0}
+
+    async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
+        index = min(state["index"], len(changes) - 1)
+        state["index"] += 1
+        return {
+            coin: _make_quote("BTC", 100.0, changes[index]) for coin in ids
+        }, {}
+
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
+        return {}, {}
+
+    return fake_crypto, fake_stocks
+
+
+@pytest.mark.asyncio
+async def test_alert_cycle_baseline_fires_once_and_notifies_summary(monkeypatch):
+    """Baseline cycle arms state, next edge fires one summary, repeats stay quiet."""
+    calls = []
+
+    async def notifier(title, body):
+        calls.append((title, body))
+
+    fake_crypto, fake_stocks = _percent_sequence_fetch([1.0, 10.0, 10.0])
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+
+    svc = DashboardService(
+        watchlist=_bitcoin_alert_watchlist(), notifier=notifier
+    )
+    base = int(time.time())
+
+    _set_service_clock(monkeypatch, base)
+    await svc.refresh_all()
+    assert calls == []
+    assert svc.last_cycle_alerts == []
+    assert svc.alerted_assets == frozenset()
+    assert svc.last_alert_cycle_id == 1
+
+    _set_service_clock(monkeypatch, base + 60)
+    await svc.refresh_all()
+    assert calls == [("Dashboard: 1 alerta(s)", "BTC: +10.00% em 24h")]
+    assert [alert.kind for alert in svc.last_cycle_alerts] == [
+        KIND_PERCENT_CHANGE
+    ]
+    assert svc.alerted_assets == {"bitcoin"}
+    assert svc.last_alert_cycle_id == 2
+
+    _set_service_clock(monkeypatch, base + 120)
+    await svc.refresh_all()
+    assert len(calls) == 1
+    assert svc.last_cycle_alerts == []
+    assert svc.alerted_assets == frozenset()
+    assert svc.last_alert_cycle_id == 3
+
+
+@pytest.mark.asyncio
+async def test_notifier_exception_is_ignored_and_cycle_completes(monkeypatch):
+    def broken_notifier(title, body):
+        raise RuntimeError("dbus down")
+
+    fake_crypto, fake_stocks = _percent_sequence_fetch([1.0, 10.0])
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+
+    svc = DashboardService(
+        watchlist=_bitcoin_alert_watchlist(), notifier=broken_notifier
+    )
+    base = int(time.time())
+    _set_service_clock(monkeypatch, base)
+    await svc.refresh_all()
+    _set_service_clock(monkeypatch, base + 60)
+    await svc.refresh_all()
+
+    assert len(svc.last_cycle_alerts) == 1
+    assert svc.alerted_assets == {"bitcoin"}
+    assert svc.last_alert_cycle_id == 2
+
+
+@pytest.mark.asyncio
+async def test_persistence_disabled_keeps_in_memory_cooldown(monkeypatch):
+    """Without SQLite the engine keeps active/cooldown semantics in memory."""
+    monkeypatch.setattr(service_module, "open_default_store", lambda: None)
+    calls = []
+
+    async def notifier(title, body):
+        calls.append((title, body))
+
+    fake_crypto, fake_stocks = _percent_sequence_fetch(
+        [1.0, 10.0, 1.0, 10.0, 1.0, 10.0]
+    )
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+
+    svc = DashboardService(
+        watchlist=_bitcoin_alert_watchlist(
+            AlertRules(cooldown_minutes=15, percent_change_abs=5.0)
+        ),
+        notifier=notifier,
+    )
+    await svc.start()
+    base = int(time.time())
+    try:
+        assert svc.history_store is None
+        _set_service_clock(monkeypatch, base)
+        await svc.refresh_all()  # baseline
+        _set_service_clock(monkeypatch, base + 60)
+        await svc.refresh_all()  # fires
+        assert len(calls) == 1
+
+        _set_service_clock(monkeypatch, base + 120)
+        await svc.refresh_all()  # re-arm
+        _set_service_clock(monkeypatch, base + 180)
+        await svc.refresh_all()  # re-armed but inside cooldown
+        assert len(calls) == 1
+        assert svc.last_cycle_alerts == []
+        assert svc._alert_engine.get(
+            "bitcoin", KIND_PERCENT_CHANGE
+        ).active is True
+
+        _set_service_clock(monkeypatch, base + 960)
+        await svc.refresh_all()  # false again after cooldown
+        _set_service_clock(monkeypatch, base + 1020)
+        await svc.refresh_all()  # cooldown elapsed: fires
+        assert len(calls) == 2
+        assert svc.last_alert_cycle_id == 6
+    finally:
+        await svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_restart_retains_alert_cooldown_and_active_state(monkeypatch, tmp_path):
+    """A second service instance resumes snapshot/state/cooldown from SQLite."""
+    path = tmp_path / "history.db"
+    store1 = HistoryStore(path)
+    store1.open()
+    monkeypatch.setattr(service_module, "open_default_store", lambda: store1)
+    calls1 = []
+
+    async def notifier1(title, body):
+        calls1.append((title, body))
+
+    fake_crypto1, fake_stocks1 = _percent_sequence_fetch([1.0, 10.0])
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto1)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks1)
+    alerts = AlertRules(cooldown_minutes=15, percent_change_abs=5.0)
+    svc1 = DashboardService(
+        watchlist=_bitcoin_alert_watchlist(alerts), notifier=notifier1
+    )
+    base = int(time.time())
+    await svc1.start()
+    try:
+        _set_service_clock(monkeypatch, base)
+        await svc1.refresh_all()  # baseline
+        _set_service_clock(monkeypatch, base + 60)
+        await svc1.refresh_all()  # fires
+    finally:
+        await svc1.stop()
+    assert len(calls1) == 1
+
+    store2 = HistoryStore(path)
+    store2.open()
+    monkeypatch.setattr(service_module, "open_default_store", lambda: store2)
+    calls2 = []
+
+    async def notifier2(title, body):
+        calls2.append((title, body))
+
+    fake_crypto2, fake_stocks2 = _percent_sequence_fetch(
+        [10.0, 1.0, 10.0, 1.0, 10.0]
+    )
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto2)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks2)
+    svc2 = DashboardService(
+        watchlist=_bitcoin_alert_watchlist(alerts), notifier=notifier2
+    )
+    await svc2.start()
+    try:
+        _set_service_clock(monkeypatch, base + 120)
+        await svc2.refresh_all()  # still active from DB: no alert
+        assert calls2 == []
+
+        _set_service_clock(monkeypatch, base + 180)
+        await svc2.refresh_all()  # re-arm
+        _set_service_clock(monkeypatch, base + 240)
+        await svc2.refresh_all()  # blocked by persisted cooldown
+        assert calls2 == []
+
+        _set_service_clock(monkeypatch, base + 1000)
+        await svc2.refresh_all()  # re-arm after cooldown
+        _set_service_clock(monkeypatch, base + 1020)
+        await svc2.refresh_all()  # cooldown elapsed: fires
+        assert calls2 == [("Dashboard: 1 alerta(s)", "BTC: +10.00% em 24h")]
+
+        state = store2.get_alert_state("bitcoin", KIND_PERCENT_CHANGE)
+        assert state is not None
+        assert state.last_fired_ts == base + 1020
+        assert [alert.ts for alert in store2.recent_alerts()] == [
+            base + 60,
+            base + 1020,
+        ]
+    finally:
+        await svc2.stop()
+
+
+@pytest.mark.asyncio
+async def test_set_watchlist_prunes_alert_state_and_ignores_removed_assets(monkeypatch):
+    async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
+        return {coin: _make_quote(coin.upper(), 100.0, 10.0) for coin in ids}, {}
+
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
+        return {}, {}
+
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+    alerts = AlertRules(percent_change_abs=5.0)
+    old = Watchlist(
+        crypto=(
+            AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),
+            AssetSpec("ethereum", "crypto", "ETH", "Ethereum"),
+        ),
+        stocks=(),
+        alerts=alerts,
+        source="file",
+    )
+    new = Watchlist(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),),
+        stocks=(),
+        alerts=alerts,
+        source="file",
+    )
+    svc = DashboardService(watchlist=old)
+    base = int(time.time())
+    _set_service_clock(monkeypatch, base)
+    await svc.refresh_all()
+    assert svc._alert_engine.states_for("ethereum")
+    assert svc._alert_engine.states_for("bitcoin")
+    assert svc._last_cycle_alerts == []
+
+    svc._last_cycle_alerts = [
+        Alert("ethereum", KIND_PERCENT_CHANGE, "ETH: +10.00% em 24h", base)
+    ]
+    svc._alerted_assets = frozenset({"ethereum"})
+    _set_service_clock(monkeypatch, base + 60)
+    await svc.set_watchlist(new)
+
+    assert svc.get_quote("ethereum") is None
+    assert svc._alert_engine.states_for("ethereum") == []
+    assert svc._alert_engine.states_for("bitcoin")
+    assert "ethereum" not in svc._previous_snapshots
+    assert svc.last_cycle_alerts == []
+    assert svc.alerted_assets == frozenset()
