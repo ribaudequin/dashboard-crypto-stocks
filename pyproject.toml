@@ -23,6 +23,7 @@ dev = [
 
 [project.scripts]
 dashboard-crypto-stocks = "dashboard.__main__:run"
+dashboard-backtest = "dashboard.backtest:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

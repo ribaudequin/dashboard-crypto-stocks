@@ -15,6 +15,7 @@ A visually striking terminal (TUI) dashboard showing live prices for a configura
 - **Real sparkline history:** 7 days for crypto (one batched CoinGecko `/coins/markets` call with `sparkline=true`) and 5 days for stocks (Yahoo `range=5d&interval=15m`), loaded at startup and refreshed every 60 s
 - **Technical signal:** each card shows ▲ COMPRA / ▼ VENDA / ■ MANTER from a composite score (RSI 14, EMA 9 vs 21, momentum, trend) on the price history — informational only, not financial advice
 - **Asset detail panel:** select an asset with Up/Down or j/k and press Enter to open a fixed 10-line panel with price, signal score and reasons, RSI/EMA/MACD/Bollinger/ATR, source-aware volume and range, a 60-bar sparkline with min/max and a "not financial advice" note; Esc closes it
+- **Offline signal backtest CLI:** measures the composite signal on stored canonical bars with hit rate/Wilson 95% CI, forward returns, max adverse excursion, 70/30 threshold sweep and text/CSV/JSON output; no network by default
 - **Alerts:** evaluated once per refresh cycle (price thresholds, 24h % change, RSI high/low, signal change, EMA 9/21 cross) with edge-triggering and per-rule cooldown persisted in SQLite; alerted rows/cards are highlighted and one summary desktop notification is sent via `notify-send` when available
 - **Auto-refresh:** on startup and every 60 seconds, respecting free API rate limits (sequential, batched calls)
 - **Graceful degradation:** last known value kept when an API fails; per-asset error state
@@ -135,6 +136,42 @@ Panel contents:
 
 Missing or insufficient-history values show `—`.
 
+## Backtest CLI (offline)
+
+`python -m dashboard.backtest` (also `dashboard-backtest`) evaluates the same composite signal used by the app over canonical SQLite `bars`, including archived assets. The default mode is fully offline and deterministic: it makes no network requests and reads the history database opened read-only.
+
+```bash
+python -m dashboard.backtest \
+  [--db PATH] [--asset KEY ...] [--since YYYY-MM-DD] [--until YYYY-MM-DD] \
+  [--step-hours N] [--horizon-hours H] [--format text|csv|json] \
+  [--score-thresholds 1,2,3] [--flat-atr-multiple 0.25] [--backfill]
+```
+
+Defaults and options:
+
+- `--db`: SQLite history database (default `$XDG_STATE_HOME/dashboard-crypto-stocks/history.db` or `~/.local/state/...`).
+- `--asset KEY ...`: filter by asset key, case-insensitive and normalised to watchlist/DB convention; repeatable.
+- `--since` / `--until`: inclusive UTC calendar dates; the first test bar is at least 24 h after the effective range start (`max(first bar, --since)`), and bars/exits after `--until` are not used.
+- `--step-hours` (default 24) and `--horizon-hours` (default 24): wall-clock UTC spacing and forward horizon. If step < horizon, an overlap warning is printed and the outputs include an overlapping-sample note.
+- `--format`: `text` (default, aligned tables), `csv` or `json`.
+- `--score-thresholds` (default `1,2,3`): comma-separated positive thresholds for the score sweep.
+- `--flat-atr-multiple` (default `0.25`): flat band = multiple × ATR(14)% at the test bar when ATR is available, otherwise fixed 0.25%; never below 0.10%.
+- `--backfill`: opt-in one-time history fetch (see below); never used by the default offline run.
+
+Method:
+
+- Each signal uses only the last 21 bars ending at the test bar and calls the same `technical_signal()` threshold/score code as the dashboard; future bars never enter indicators or trend comparisons. Test points are the first bar at least 24 h after the range start, then stepped by `--step-hours`.
+- Entry is the close of the test bar; exit is the close of the first bar with `ts >= test_ts + horizon_hours * 3600` (wall-clock, works across 1 h and 15 min bars). Points without an exit bar or with non-finite/zero entry or exit are skipped. Forward return % = `(exit / entry - 1) * 100`.
+- Hit rules: `COMPRA` = return > 0, `VENDA` = return < 0, `MANTER` = `|return| <= flat band`. Direction against ±band defines up/down/flat.
+- Metrics per row: count `n`, `hit_rate` (fraction 0–1), Wilson 95% CI (`ci_low`, `ci_high`), average/median/best/worst forward return %, and `max_adverse_excursion_pct` (minimum close between entry and exit relative to entry; the row reports the worst/most negative value across its points).
+- Base rows cover each asset × `COMPRA`/`VENDA`/`MANTER`/`ALL`, plus global `asset=ALL` rows. The threshold sweep applies each threshold to the same score (`score >= t` buy, `score <= -t` sell, else hold) and splits each asset's points chronologically (first 70% `in_sample`, last 30% `out_of_sample`). Sweep rows are reported per asset, threshold, split and signal (`COMPRA`/`VENDA`/`MANTER`/`ALL`), so every asset keeps its own in-sample and out-of-sample results; a split with no points reports `n=0`.
+- The fixed documented metric fields are, in this order: `asset, signal, n, hit_rate, ci_low, ci_high, avg_return_pct, median_return_pct, best_return_pct, worst_return_pct, max_adverse_excursion_pct`. CSV columns contain exactly those 11 fields first, followed by the context columns `threshold` and `split`; JSON rows contain the same fixed fields plus `threshold` and `split`, and the JSON top level adds metadata (`step_hours`, `horizon_hours`, `flat_atr_multiple`, `score_thresholds`, `since`, `until`, `overlap_warning`, `overlap_note`, `warning`). Base rows have `threshold` empty/null and `split=all`; sweep rows have an integer `threshold` and `split=in_sample` or `out_of_sample`. Text output ends with the warning `past performance is not predictive`.
+- Insufficient history or missing exit bars produce `n=0` rows (or an empty result when the database has no bars); a missing database path returns exit code 1. Overlapping samples reduce independence, so treat small samples and the CI ranges with care.
+
+### Optional backfill (`--backfill`)
+
+`--backfill` fetches history once before the backtest and stores canonical bars: CoinGecko `/coins/{id}/market_chart/range` for crypto (resampled to 1 h) and Yahoo `chart?range=1y|5y` for stocks (resampled to 15 min buckets; `1y/1h` or `5y/1d`). It is subject to the free API limits (CoinGecko range is limited, Yahoo range is relative to the current time) and only fetches watchlist assets selected by `--asset` (or all watchlist assets); archived DB assets are not fetched. Backfill progress is written to stderr so CSV/JSON stdout remains parseable. Without `--backfill`, no network calls are made.
+
 ## Project Structure
 
 ```
@@ -159,12 +196,14 @@ dashboard-crypto-stocks/
 │       ├── storage.py      # SQLite history store (prices, bars, snapshots, alerts)
 │       ├── series.py       # Canonical price series and bar resampling
 │       ├── analysis.py     # Technical signal and indicators (RSI, EMA, MACD, Bollinger, ATR)
+│       ├── backtest.py     # Offline signal backtest CLI (canonical bars, sweep, metrics)
 │       ├── logos.py        # 8-bit pixel-art logos + brand accent colours
 │       ├── widgets.py      # Reusable widgets (table rows, asset cards, price format, sparklines)
 │       ├── screens.py      # Main dashboard screen layout
 │       └── styles.css      # Neon theme CSS
 └── tests/
     ├── __init__.py
+    ├── test_backtest.py    # Offline backtest algorithm, metrics and CLI tests
     ├── test_service.py     # Service layer tests
     └── test_widgets.py     # Widget tests (sparkline, formatting)
 ```
