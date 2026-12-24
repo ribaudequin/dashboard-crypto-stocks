@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from statistics import pstdev
 from typing import Any, Sequence
 
+from dashboard.i18n import t
+
 RSI_PERIOD = 14
 EMA_FAST = 9
 EMA_SLOW = 21
@@ -173,7 +175,7 @@ def technical_signal(history: list[float]) -> TechnicalSignal | None:
 
     trend_contrib = _sign(window[-1] - window[0])
     score += trend_contrib
-    reasons.append(f"Tendência:{trend_contrib:+d}")
+    reasons.append(t("reason_trend", value=trend_contrib))
 
     if score >= SCORE_THRESHOLD:
         label, icon = SIGNAL_BUY, ICON_BUY

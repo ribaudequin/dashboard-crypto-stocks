@@ -93,7 +93,7 @@ def test_detail_wide_has_header_braille_chart_and_full_report():
         "Bitcoin",
         "CRIPTO",
         "CoinGecko",
-        "live",
+        "direto",
         "14:23:05",
         "$159.00",
         "24h",
@@ -102,9 +102,9 @@ def test_detail_wide_has_header_braille_chart_and_full_report():
         "COMPRA",
         "(+2)",
         "60 barras",
-        "close-only",
-                    "timestamps sintéticos",
-            "GRÁFICO · 60 barras · close-only · 1h · tempos sintéticos",
+        "só fecho",
+        "tempos sintéticos",
+        "GRÁFICO · 60 barras · só fecho · 1h · tempos sintéticos",
         "RELATÓRIO DO ATIVO",
         "Sinal",
         "RSI 100.0:-1",
@@ -127,16 +127,16 @@ def test_detail_wide_has_header_braille_chart_and_full_report():
         "GAP",
         "MACD sinal",
         "MACD hist",
-        "Bollinger mid",
-        "upper",
-        "lower",
-        "ATR% (proxy)",
+        "Bollinger méd",
+        "superior",
+        "inferior",
+        "ATR% (aprox.)",
         "DADOS",
         "Fonte",
         "Estado",
         "Tempos",
         "sintéticos",
-        "not financial advice",
+        "não é aconselhamento financeiro",
         "01/01 00:00",
         "02/01 06:00",
         "03/01 11:00",
@@ -167,22 +167,48 @@ def test_detail_compact_stacks_chart_and_report_at_80x24():
         "MACD",
         "sinal",
         "hist",
-        "Bollinger mid",
-        "upper",
-        "lower",
-        "ATR% (proxy)",
+        "Bollinger méd",
+        "superior",
+        "inferior",
+        "ATR% (aprox.)",
         "Vol. 24h",
         "Máx/Mín 24h",
         "$165.00 / $150.00",
         "min $100.00 · max $159.00",
-        "not financial advice",
-        "GRÁFICO · 60 barras · close-only · 1h · tempos sintéticos",
+        "não é aconselhamento financeiro",
+        "GRÁFICO · 60 barras · só fecho · 1h · tempos sintéticos",
     ):
         assert expected in plain, expected
     assert _has_braille(plain)
     assert "└" in plain
     assert "RELATÓRIO DO ATIVO" not in plain
     assert len(lines) == 23
+
+
+def test_detail_uses_euro_for_psi20_stock():
+    """PSI-20 (.LS) detail view shows euro prices in header, chart and report."""
+    spec = AssetSpec("EDP.LS", "stock", "EDP", "EDP")
+    quote = _quote(
+        "EDP",
+        "EDP",
+        5.08,
+        source="yfinance",
+        change_24h=0.02,
+        change_percent_24h=0.4,
+        volume=1000.0,
+        day_high=5.10,
+        day_low=5.00,
+    )
+    closes = [5.0 + i * 0.01 for i in range(60)]
+    text = build_detail_screen(
+        _data(spec=spec, quote=quote, closes=closes, ohlc=True), 118, 39
+    )
+    _assert_fits(text, 118, 39)
+    plain = text.plain
+    assert "€5.08" in plain
+    assert "€5.10 / €5.00" in plain
+    assert "€5.00 │" in plain
+    assert "$" not in plain
 
 
 def test_detail_stock_uses_source_labels_and_ohlc_mode():
@@ -197,7 +223,7 @@ def test_detail_stock_uses_source_labels_and_ohlc_mode():
     assert "Vol. dia" in plain and "Máx/Mín dia" in plain
     assert "Vol. 24h" not in plain and "Máx/Mín 24h" not in plain
     assert "CoinGecko" not in plain
-    assert "ATR% " in plain and "ATR% (proxy)" not in plain
+    assert "ATR% " in plain and "ATR% (aprox.)" not in plain
     assert "GRÁFICO · 60 barras · OHLC · 1h" in plain
     assert "60 barras · OHLC" in plain
 
@@ -234,9 +260,9 @@ def test_detail_missing_data_and_empty_asset_show_dashes():
     assert "Sinal" in plain and "—" in plain
     assert "RSI(14)" in plain and "EMA(9)" in plain and "EMA(21)" in plain
     assert "GAP" in plain and "MACD" in plain and "sinal" in plain and "hist" in plain
-    assert "Bollinger mid" in plain and "upper" in plain and "lower" in plain
+    assert "Bollinger méd" in plain and "superior" in plain and "inferior" in plain
     assert "ATR%" in plain and "Vol. 24h" in plain
-    assert "not financial advice" in plain
+    assert "não é aconselhamento financeiro" in plain
 
     empty = DetailData(
         spec=None,
@@ -248,7 +274,7 @@ def test_detail_missing_data_and_empty_asset_show_dashes():
         empty_text = build_detail_screen(empty, width, height)
         _assert_fits(empty_text, width, height)
         assert "sem barras para o gráfico" in empty_text.plain
-    assert "not financial advice" in build_detail_screen(empty, 78, 23).plain
+    assert "não é aconselhamento financeiro" in build_detail_screen(empty, 78, 23).plain
 
 
 def test_detail_custom_spec_and_short_history():
@@ -261,7 +287,7 @@ def test_detail_custom_spec_and_short_history():
 
     assert "LONGTICKER" in plain and "Very Long Custom Name" in plain
     assert "MACD — · sinal — · hist — (—)" in plain
-    assert "Bollinger mid $" in plain
+    assert "Bollinger méd $" in plain
     assert "COMPRA" in plain
 
 

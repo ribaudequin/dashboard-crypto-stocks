@@ -145,6 +145,23 @@ def test_price_above_and_below_are_edge_triggered_with_rearm():
     assert result.alerts[0].message == "BTC: preço $85.00 abaixo de $90.00"
 
 
+def test_price_alert_uses_euro_for_psi20_asset():
+    rules = _rules(
+        asset_rules=(AssetAlertRule("CTT.LS", price_above=5.0, price_below=4.0),)
+    )
+    result = evaluate(
+        "CTT.LS",
+        _quote(price=5.54, symbol="CTT"),
+        [],
+        _prev(NOW),
+        {},
+        rules,
+        NOW,
+    )
+    assert _kinds(result) == {KIND_PRICE_ABOVE}
+    assert result.alerts[0].message == "CTT: preço €5.54 acima de €5.00"
+
+
 def test_asset_rule_lookup_is_case_insensitive_and_scoped_to_asset():
     rules = _rules(
         asset_rules=(AssetAlertRule("Bitcoin", price_above=100.0),)

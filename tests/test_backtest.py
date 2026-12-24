@@ -538,15 +538,15 @@ def test_cli_text_csv_json_formats_and_asset_filter(tmp_path, capsys):
     captured = capsys.readouterr()
     assert code == 0
     assert captured.err == ""
-    assert "Signal performance" in captured.out
+    assert "Desempenho por sinal" in captured.out
     assert "COMPRA" in captured.out
     assert "MANTER" in captured.out
-    assert "Score threshold sweep per asset" in captured.out
-    assert "in-sample" in captured.out
-    assert "out-of-sample" in captured.out
-    assert "Threshold" in captured.out and "Asset" in captured.out
-    assert "past performance is not predictive" in captured.out
-    assert "Overlap warning" not in captured.out
+    assert "Varrimento de limiares por ativo" in captured.out
+    assert "na amostra" in captured.out
+    assert "fora da amostra" in captured.out
+    assert "Limiar" in captured.out and "Ativo" in captured.out
+    assert "desempenho passado não é preditivo" in captured.out
+    assert "Aviso de sobreposição" not in captured.out
 
     code = backtest.main(["--db", str(path), "--format", "csv"])
     captured = capsys.readouterr()
@@ -589,7 +589,7 @@ def test_cli_text_csv_json_formats_and_asset_filter(tmp_path, capsys):
     payload = json.loads(captured.out)
     assert payload["score_thresholds"] == [1, 3]
     assert payload["overlap_warning"] is False
-    assert payload["warning"] == "past performance is not predictive"
+    assert payload["warning"] == "o desempenho passado não é preditivo"
     assert payload["rows"]
     assert all(
         row["asset"] in ("bitcoin", ASSET_ALL) for row in payload["rows"]
@@ -658,8 +658,8 @@ def test_cli_utc_date_filtering_and_overlap_warning(tmp_path, capsys):
     )
     captured = capsys.readouterr()
     assert code == 0
-    assert "overlap" in captured.out.lower()
-    assert "not independent" in captured.out.lower()
+    assert "sobreposição" in captured.out.lower()
+    assert "não são independentes" in captured.out.lower()
 
     code = backtest.main(
         [
@@ -677,7 +677,7 @@ def test_cli_utc_date_filtering_and_overlap_warning(tmp_path, capsys):
     assert code == 0
     payload = json.loads(captured.out)
     assert payload["overlap_warning"] is True
-    assert "not independent" in payload["overlap_note"]
+    assert "não são independentes" in payload["overlap_note"]
 
     code = backtest.main(
         [
@@ -693,7 +693,7 @@ def test_cli_utc_date_filtering_and_overlap_warning(tmp_path, capsys):
     )
     captured = capsys.readouterr()
     assert code == 0
-    assert "overlap" in captured.err.lower()
+    assert "sobreposição" in captured.err.lower()
     assert list(csv.DictReader(io.StringIO(captured.out)))
 
 
@@ -702,7 +702,7 @@ def test_cli_missing_empty_insufficient_and_validation(tmp_path, capsys):
     code = backtest.main(["--db", str(missing)])
     captured = capsys.readouterr()
     assert code == 1
-    assert "not found" in captured.err.lower()
+    assert "não encontrada" in captured.err.lower()
     assert not missing.exists()
 
     empty = tmp_path / "empty.db"
@@ -716,8 +716,8 @@ def test_cli_missing_empty_insufficient_and_validation(tmp_path, capsys):
     code = backtest.main(["--db", str(empty)])
     captured = capsys.readouterr()
     assert code == 0
-    assert "No canonical bars" in captured.out
-    assert "past performance is not predictive" in captured.out
+    assert "Sem barras canónicas" in captured.out
+    assert "desempenho passado não é preditivo" in captured.out
 
     short_bars = make_bars(rising_closes(30))
     path = write_db(tmp_path / "short", {"bitcoin": short_bars})
@@ -729,7 +729,7 @@ def test_cli_missing_empty_insufficient_and_validation(tmp_path, capsys):
     assert result.rows
     assert all(row.n == 0 for row in result.rows)
     text = format_text(result)
-    assert "No test points" in text
+    assert "Sem pontos de teste" in text
 
     with pytest.raises(SystemExit):
         backtest.main(["--db", str(path), "--score-thresholds", "0"])
@@ -783,7 +783,7 @@ def test_backfill_is_opt_in_and_mocked_storage(tmp_path, monkeypatch, capsys):
     captured = capsys.readouterr()
     assert code == 0
     json.loads(captured.out)
-    assert "Backfilled bitcoin: 42 bars" in captured.err
+    assert "bitcoin: 42 barras obtidas" in captured.err
     passed_path, assets, since_ts, until_ts = called["args"]
     assert passed_path == path
     assert assets == ["BITCOIN"]

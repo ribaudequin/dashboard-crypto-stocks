@@ -42,6 +42,7 @@ from dashboard.config import (
     COINGECKO_VS_CURRENCY,
     default_history_path,
 )
+from dashboard.i18n import configure_language, signal_label, t
 from dashboard.models import to_finite_float
 from dashboard.series import SOURCE_INTERVALS, Bar, PricePoint, resample_bars
 from dashboard.storage import HistoryStore
@@ -76,11 +77,6 @@ FIXED_METRIC_COLUMNS = (
     "max_adverse_excursion_pct",
 )
 CSV_COLUMNS = FIXED_METRIC_COLUMNS + ("threshold", "split")
-BACKTEST_WARNING = "Warning: past performance is not predictive. Informational only, not financial advice."
-OVERLAP_NOTE = (
-    "step_hours < horizon_hours: forward windows overlap and samples are "
-    "not independent"
-)
 
 logger = logging.getLogger(__name__)
 
@@ -834,9 +830,9 @@ def _format_table(
 
 def _split_label(split: str) -> str:
     if split == IN_SAMPLE:
-        return "in-sample"
+        return t("bt_split_in")
     if split == OUT_OF_SAMPLE:
-        return "out-of-sample"
+        return t("bt_split_out")
     return split
 
 
@@ -845,10 +841,11 @@ def format_text(result: BacktestResult) -> str:
     lines: list[str] = []
     if result.overlap_warning:
         lines.append(
-            "Overlap warning: step_hours "
-            f"({result.step_hours:g}) < horizon_hours "
-            f"({result.horizon_hours:g}); forward windows overlap and "
-            "samples are not independent."
+            t(
+                "bt_overlap_warning",
+                step=result.step_hours,
+                horizon=result.horizon_hours,
+            )
         )
         lines.append("")
 
@@ -856,51 +853,45 @@ def format_text(result: BacktestResult) -> str:
     sweep_rows = [row for row in result.rows if row.threshold is not None]
 
     if not result.assets:
-        lines.append("No canonical bars found in the database.")
+        lines.append(t("bt_no_bars"))
     else:
         base_headers = (
-            "Asset",
-            "Signal",
-            "N",
-            "Hit %",
-            "CI95 %",
-            "Avg %",
-            "Median %",
-            "Best %",
-            "Worst %",
-            "MAE %",
+            t("bt_col_asset"),
+            t("bt_col_signal"),
+            t("bt_col_n"),
+            t("bt_col_hit"),
+            t("bt_col_ci"),
+            t("bt_col_avg"),
+            t("bt_col_median"),
+            t("bt_col_best"),
+            t("bt_col_worst"),
+            t("bt_col_mae"),
         )
         base_right = (False, False, True, True, True, True, True, True, True, True)
         base_values = [
-            (row.asset, row.signal, *_metric_cells(row))
+            (row.asset, signal_label(row.signal), *_metric_cells(row))
             for row in base_rows
         ]
-        lines.append("Signal performance")
+        lines.append(t("bt_title"))
         lines.append(_format_table(base_headers, base_values, base_right))
         if not result.points:
-            lines.append(
-                "No test points: insufficient history, warm-up window or "
-                "missing exit bars."
-            )
+            lines.append(t("bt_no_points"))
         if sweep_rows:
             lines.append("")
-            lines.append(
-                "Score threshold sweep per asset "
-                "(70% in-sample / 30% out-of-sample)"
-            )
+            lines.append(t("bt_sweep_title"))
             sweep_headers = (
-                "Threshold",
-                "Split",
-                "Asset",
-                "Signal",
-                "N",
-                "Hit %",
-                "CI95 %",
-                "Avg %",
-                "Median %",
-                "Best %",
-                "Worst %",
-                "MAE %",
+                t("bt_col_threshold"),
+                t("bt_col_split"),
+                t("bt_col_asset"),
+                t("bt_col_signal"),
+                t("bt_col_n"),
+                t("bt_col_hit"),
+                t("bt_col_ci"),
+                t("bt_col_avg"),
+                t("bt_col_median"),
+                t("bt_col_best"),
+                t("bt_col_worst"),
+                t("bt_col_mae"),
             )
             sweep_right = (
                 True,
@@ -921,7 +912,7 @@ def format_text(result: BacktestResult) -> str:
                     str(row.threshold),
                     _split_label(row.split),
                     row.asset,
-                    row.signal,
+                    signal_label(row.signal),
                     *_metric_cells(row),
                 )
                 for row in sweep_rows
@@ -931,7 +922,7 @@ def format_text(result: BacktestResult) -> str:
             )
 
     lines.append("")
-    lines.append(BACKTEST_WARNING)
+    lines.append(t("bt_warning"))
     return "\n".join(lines)
 
 
@@ -971,11 +962,11 @@ def format_json(result: BacktestResult) -> str:
         "since": result.since_date,
         "until": result.until_date,
         "overlap_warning": result.overlap_warning,
-        "warning": "past performance is not predictive",
+        "warning": t("bt_json_warning"),
         "rows": [row.to_dict() for row in result.rows],
     }
     if result.overlap_warning:
-        payload["overlap_note"] = OVERLAP_NOTE
+        payload["overlap_note"] = t("bt_overlap_note")
     return json.dumps(payload, indent=2)
 
 
@@ -984,26 +975,24 @@ def _parse_cli_date(value: str) -> date:
         return date.fromisoformat(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(
-            f"invalid date {value!r}; use YYYY-MM-DD"
+            t("bt_err_date", value=value)
         ) from exc
 
 
 def _parse_thresholds(value: str) -> tuple[int, ...]:
     parts = [part.strip() for part in value.split(",") if part.strip()]
     if not parts:
-        raise argparse.ArgumentTypeError("score thresholds must not be empty")
+        raise argparse.ArgumentTypeError(t("bt_err_thresholds_empty"))
     values: list[int] = []
     for part in parts:
         try:
             threshold = int(part)
         except ValueError as exc:
             raise argparse.ArgumentTypeError(
-                f"invalid score threshold {part!r}"
+                t("bt_err_threshold_invalid", value=part)
             ) from exc
         if threshold <= 0:
-            raise argparse.ArgumentTypeError(
-                "score thresholds must be positive integers"
-            )
+            raise argparse.ArgumentTypeError(t("bt_err_threshold_positive"))
         if threshold not in values:
             values.append(threshold)
     return tuple(values)
@@ -1027,94 +1016,92 @@ def _utc_end_of_day(day: date) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m dashboard.backtest",
-        description=(
-            "Offline signal backtest over canonical SQLite bars "
-            "(no network unless --backfill is given)."
-        ),
+        description=t("bt_desc"),
     )
     parser.add_argument(
         "--db",
         type=Path,
         default=None,
         metavar="PATH",
-        help="SQLite history database (default: state history.db)",
+        help=t("bt_help_db"),
     )
     parser.add_argument(
         "--asset",
         action="append",
         nargs="+",
         metavar="KEY",
-        help="Filter assets by key (case-insensitive); repeatable",
+        help=t("bt_help_asset"),
     )
     parser.add_argument(
         "--since",
         type=_parse_cli_date,
         default=None,
         metavar="YYYY-MM-DD",
-        help="Inclusive UTC start date for test points",
+        help=t("bt_help_since"),
     )
     parser.add_argument(
         "--until",
         type=_parse_cli_date,
         default=None,
         metavar="YYYY-MM-DD",
-        help="Inclusive UTC end date for bars and test points",
+        help=t("bt_help_until"),
     )
     parser.add_argument(
         "--step-hours",
         type=float,
         default=DEFAULT_STEP_HOURS,
         metavar="N",
-        help="Hours between test points (default: 24)",
+        help=t("bt_help_step"),
     )
     parser.add_argument(
         "--horizon-hours",
         type=float,
         default=DEFAULT_HORIZON_HOURS,
         metavar="H",
-        help="Wall-clock forward horizon in hours (default: 24)",
+        help=t("bt_help_horizon"),
     )
     parser.add_argument(
         "--format",
         choices=("text", "csv", "json"),
         default="text",
-        help="Output format (default: text)",
+        help=t("bt_help_format"),
     )
     parser.add_argument(
         "--score-thresholds",
         type=_parse_thresholds,
         default=DEFAULT_SCORE_THRESHOLDS,
         metavar="1,2,3",
-        help="Comma-separated positive score thresholds for the sweep",
+        help=t("bt_help_thresholds"),
     )
     parser.add_argument(
         "--flat-atr-multiple",
         type=float,
         default=DEFAULT_FLAT_ATR_MULTIPLE,
         metavar="M",
-        help="Flat band = M * ATR14%% (default: 0.25, fallback 0.25%%)",
+        help=t("bt_help_flat"),
     )
     parser.add_argument(
         "--backfill",
         action="store_true",
-        help="Opt-in one-time history fetch into the DB before running",
+        help=t("bt_help_backfill"),
     )
     return parser
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """CLI entry point; returns a process exit code (no live network by default)."""
+    configure_language()
     parser = build_parser()
     args = parser.parse_args(argv)
 
     if args.step_hours <= 0:
-        parser.error("--step-hours must be > 0")
+        parser.error(t("bt_err_step"))
     if args.horizon_hours <= 0:
-        parser.error("--horizon-hours must be > 0")
+        parser.error(t("bt_err_horizon"))
     if args.flat_atr_multiple < 0:
-        parser.error("--flat-atr-multiple must be >= 0")
+        parser.error(t("bt_err_flat"))
     if args.since is not None and args.until is not None and args.since > args.until:
-        parser.error("--since must not be after --until")
+        parser.error(t("bt_err_since_until"))
 
     db_path = args.db if args.db is not None else default_history_path()
     asset_tokens = [
@@ -1134,18 +1121,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 until_ts=until_ts,
             )
         except Exception as exc:  # noqa: BLE001 - backfill is optional
-            print(f"Backfill failed: {exc}", file=sys.stderr)
+            print(t("bt_err_backfill", error=exc), file=sys.stderr)
         else:
             for key, count in counts.items():
-                print(f"Backfilled {key}: {count} bars", file=sys.stderr)
+                print(t("bt_backfilled", key=key, count=count), file=sys.stderr)
 
     if not db_path.exists():
-        print(f"History database not found: {db_path}", file=sys.stderr)
+        print(t("bt_db_not_found", path=db_path), file=sys.stderr)
         return 1
     try:
         asset_bars = load_asset_bars(db_path, until_ts=until_ts)
     except (sqlite3.Error, OSError, ValueError) as exc:
-        print(f"Cannot read history database {db_path}: {exc}", file=sys.stderr)
+        print(t("bt_db_unreadable", path=db_path, error=exc), file=sys.stderr)
         return 1
 
     watchlist = load_watchlist()
@@ -1175,7 +1162,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
     if args.format == "csv":
         if result.overlap_warning:
-            print(f"Overlap warning: {OVERLAP_NOTE}", file=sys.stderr)
+            print(
+                t("bt_overlap_stderr", note=t("bt_overlap_note")),
+                file=sys.stderr,
+            )
         sys.stdout.write(format_csv(result.rows))
         return 0
     print(format_text(result))

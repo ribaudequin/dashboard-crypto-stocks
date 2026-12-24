@@ -33,6 +33,12 @@ ASSET_ACCENTS = {
     "aapl": "#d7dde3",
     "ibm": "#6fa8ff",
     "googl": "#fbbc05",
+    # PSI-20 (Lisbon)
+    "ctt.ls": "#e30613",
+    "galp.ls": "#ff7a00",
+    "phr.ls": "#a78bfa",
+    "rene.ls": "#22c55e",
+    "edp.ls": "#00a3e0",
 }
 
 # Pixel maps: rows of 10 chars; '.' (or any unmapped char) is transparent.
@@ -211,6 +217,76 @@ _LOGOS: dict[str, dict] = {
             ".BB....YY.",
             "..GGGGGG..",
             "...GGGG...",
+        ],
+    },
+    "ctt.ls": {
+        # Red mail envelope with white flap (CTT postal service).
+        "palette": {"R": "#e30613", "W": "#fff7ed"},
+        "rows": [
+            "RRRRRRRRRR",
+            "RWWWWWWWWR",
+            "RRWWWWWWRR",
+            "RWRWWWWRWR",
+            "RWWWRRWWWR",
+            "RWWWWWWWWR",
+            "RWWWWWWWWR",
+            "RRRRRRRRRR",
+        ],
+    },
+    "galp.ls": {
+        # Orange and yellow energy flame.
+        "palette": {"O": "#ff7a00", "Y": "#ffd166"},
+        "rows": [
+            "....YY....",
+            "...YYYY...",
+            "..OYYYYO..",
+            ".OOYYYYOO.",
+            ".OOYOOYOO.",
+            ".OOYOOYOO.",
+            "..OOOOOO..",
+            "...OOOO...",
+        ],
+    },
+    "phr.ls": {
+        # Purple Pharol "P" monogram.
+        "palette": {"P": "#a78bfa"},
+        "rows": [
+            ".PPPPPPPP.",
+            ".PP....PP.",
+            ".PP....PP.",
+            ".PPPPPPPP.",
+            ".PP.......",
+            ".PP.......",
+            ".PP.......",
+            ".PP.......",
+        ],
+    },
+    "rene.ls": {
+        # Green REN lightning bolt.
+        "palette": {"G": "#4ade80"},
+        "rows": [
+            ".....GGGG.",
+            "....GGGG..",
+            "...GGGG...",
+            "..GGGGGGG.",
+            ".....GGG..",
+            "....GGG...",
+            "...GGG....",
+            "..GG......",
+        ],
+    },
+    "edp.ls": {
+        # Blue EDP block with white "E" bars.
+        "palette": {"B": "#00a3e0", "W": "#f0f9ff"},
+        "rows": [
+            "BBBBBBBBBB",
+            "BWWWWWWWWB",
+            "BWWBBBBBBB",
+            "BWWWWWWWWB",
+            "BWWBBBBBBB",
+            "BWWBBBBBBB",
+            "BWWWWWWWWB",
+            "BBBBBBBBBB",
         ],
     },
 }

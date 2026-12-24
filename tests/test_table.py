@@ -171,12 +171,31 @@ def test_pro_row_shows_all_fields_without_icons_or_logos():
     assert "COMPRA" in plain
     assert "CoinGecko" in plain
     assert "14:32:05" in plain
-    assert "live" in plain
+    assert "direto" in plain
     assert "▲" not in plain and "▼" not in plain and "■" not in plain
     assert "100.0" in plain
     gap = ema_gap_percent(history)
     assert gap is not None and gap > 0
     assert f"+{gap:.2f}%" in plain
+
+
+def test_pro_row_uses_euro_for_lisbon_stock():
+    """PSI-20 (.LS) symbols show their price in euros."""
+    quote = _quote(
+        symbol="CTT",
+        name="CTT",
+        price=5.54,
+        change_24h=0.1,
+        change_percent_24h=1.84,
+        source="yfinance",
+    )
+    spec = AssetSpec("CTT.LS", "stock", "CTT", "CTT")
+    history = [5.0 + i * 0.01 for i in range(25)]
+    columns = PRO_FULL_COLUMNS
+    widths = pro_column_widths(columns, 116)
+    row = build_table_row("CTT.LS", quote, history, columns, widths, spec=spec).plain
+    assert "€5.54" in row
+    assert "$5.54" not in row
 
 
 def test_value_columns_are_right_aligned_in_header_and_row():
@@ -201,7 +220,7 @@ def test_value_columns_are_right_aligned_in_header_and_row():
             columns, slices(header, widths), slices(row, widths)
         ):
             if column == "asset":
-                assert h_cell.startswith("  ASSET")
+                assert h_cell.startswith("  ATIVO")
                 assert r_cell.startswith("▌ BTC Bitcoin")
             else:
                 assert h_cell == h_cell.rstrip(), (column, h_cell)
@@ -247,7 +266,7 @@ def test_header_includes_ema_gap_column():
     row = build_table_row("bitcoin", _quote(), [1.0, 2.0, 3.0], columns, widths).plain
     idx = columns.index("ema")
     start = sum(widths[:idx]) + 2 * idx
-    assert header[start:start + widths[idx]].strip() == "EMA GAP"
+    assert header[start:start + widths[idx]].strip() == "GAP EMA"
     assert row[start:start + widths[idx]].strip() == "—"
 
 
@@ -299,18 +318,18 @@ def test_update_status_states_have_no_duplicate_key_hints():
     screen._status = FakeStatus()
 
     screen._update_status()
-    assert screen._status.text == "⟳ refreshing market data…"
+    assert screen._status.text == "⟳ a atualizar dados de mercado…"
 
     service.in_progress = False
     screen._update_status()
-    assert screen._status.text == "idle — waiting for market data"
+    assert screen._status.text == "inativo — à espera de dados de mercado"
 
     service.last = time.monotonic() - 5
     screen._update_status()
-    assert "next refresh in" in screen._status.text
-    assert "last update" in screen._status.text
-    assert "r refresh" not in screen._status.text
-    assert "c table" not in screen._status.text
+    assert "próxima atualização em" in screen._status.text
+    assert "última atualização há" in screen._status.text
+    assert "r atualizar" not in screen._status.text
+    assert "c disposição" not in screen._status.text
 
 
 def test_pro_row_stock_source_maps_to_yahoo():

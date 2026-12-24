@@ -1,0 +1,579 @@
+"""European Portuguese / English translations and persisted language choice."""
+
+import locale
+import logging
+import os
+from pathlib import Path
+from typing import Optional
+
+try:  # Python 3.11+
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
+    import tomli as tomllib  # type: ignore[no-redef]
+
+from dashboard.config import default_settings_path
+
+LANGUAGE_PT_PT = "pt-PT"
+LANGUAGE_EN = "en"
+SUPPORTED_LANGUAGES = (LANGUAGE_PT_PT, LANGUAGE_EN)
+DEFAULT_LANGUAGE = LANGUAGE_EN
+
+logger = logging.getLogger(__name__)
+
+# key: (pt-PT, en)
+_CATALOG: dict[str, tuple[str, str]] = {
+    # App shell and footer
+    "app_title": ("Terminal de Cripto & Ações", "Crypto & Stocks Terminal"),
+    "app_title_upper": ("TERMINAL CRIPTO & AÇÕES", "CRYPTO & STOCKS TERMINAL"),
+    "app_subtitle": ("Painel de mercado em direto", "Live market dashboard"),
+    "footer_refresh": ("Atualizar", "Refresh"),
+    "footer_layout": ("Disposição", "Layout"),
+    "footer_watchlist": ("Lista", "Watchlist"),
+    "footer_quit": ("Sair", "Quit"),
+    "footer_detail": ("Detalhe", "Detail"),
+    "footer_close": ("Fechar", "Close"),
+    "footer_prev": ("Anterior", "Prev"),
+    "footer_next": ("Seguinte", "Next"),
+    "footer_palette": ("paleta", "palette"),
+    # Command palette
+    "cmd_quit_title": ("Sair da aplicação", "Quit the application"),
+    "cmd_quit_help": (
+        "Sair da aplicação o mais rapidamente possível",
+        "Quit the application as soon as possible",
+    ),
+    "cmd_theme_title": ("Mudar tema", "Change theme"),
+    "cmd_theme_help": ("Mudar o tema atual", "Change the current theme"),
+    "cmd_hide_help_title": ("Ocultar atalhos e ajuda", "Hide keys and help panel"),
+    "cmd_hide_help_help": (
+        "Ocultar o painel de atalhos e ajuda dos widgets",
+        "Hide the keys and widget help panel",
+    ),
+    "cmd_show_help_title": ("Mostrar atalhos e ajuda", "Show keys and help panel"),
+    "cmd_show_help_help": (
+        "Mostrar ajuda do widget focado e resumo dos atalhos",
+        "Show help for the focused widget and a summary of available keys",
+    ),
+    "cmd_minimize_title": ("Minimizar", "Minimize"),
+    "cmd_minimize_help": (
+        "Minimizar o widget e restaurar o tamanho normal",
+        "Minimize the widget and restore to normal size",
+    ),
+    "cmd_maximize_title": ("Maximizar", "Maximize"),
+    "cmd_maximize_help": ("Maximizar o widget focado", "Maximize the focused widget"),
+    "cmd_screenshot_title": ("Guardar captura de ecrã", "Save screenshot"),
+    "cmd_screenshot_help": (
+        "Guardar uma captura SVG do ecrã atual",
+        "Save an SVG 'screenshot' of the current screen",
+    ),
+    "cmd_lang_pt_title": (
+        "Idioma: Português (Portugal)",
+        "Language: Português (Portugal)",
+    ),
+    "cmd_lang_pt_help": (
+        "Usar português de Portugal",
+        "Use European Portuguese",
+    ),
+    "cmd_lang_en_title": ("Idioma: English", "Language: English"),
+    "cmd_lang_en_help": ("Usar inglês", "Use English"),
+    "language_changed": (
+        "Idioma alterado para Português (Portugal)",
+        "Language changed to English",
+    ),
+    "language_save_failed": (
+        "Não foi possível guardar a definição de idioma.",
+        "Could not save the language setting.",
+    ),
+    # Layouts and dashboard sections
+    "layout_professional": (
+        "Layout de tabela profissional",
+        "Professional table layout",
+    ),
+    "layout_compact": (
+        "Layout compacto — todos os cartões num ecrã",
+        "Compact layout — all cards on one screen",
+    ),
+    "layout_icons": ("Layout de cartões com ícones", "Icon cards layout"),
+    "section_crypto": ("CRIPTOMOEDAS", "CRYPTOCURRENCIES"),
+    "section_stocks": ("AÇÕES · NASDAQ", "STOCKS · NASDAQ"),
+    "section_psi20": ("PSI-20 · LISBOA", "PSI-20 · LISBON"),
+    "assets_count": ("{count} ativos", "{count} assets"),
+    "back_bar": ("← Voltar [Esc]", "← Back [Esc]"),
+    "detail_hint": ("↑↓ / j k mudar ativo", "↑↓ / j k change asset"),
+    "watchlist_prefix": ("Lista: {error}", "Watchlist: {error}"),
+    "watchlist_reloaded": ("Lista recarregada", "Watchlist reloaded"),
+    "no_detail_data": (
+        "Sem dados disponíveis para este ativo.",
+        "No data available for this asset.",
+    ),
+    "alerts_toast_title": ("{count} alerta(s)", "{count} alert(s)"),
+    "clock_syncing": ("A SINCRONIZAR", "SYNCING"),
+    "clock_live": ("EM DIRETO", "LIVE"),
+    "status_refreshing": (
+        "⟳ a atualizar dados de mercado…",
+        "⟳ refreshing market data…",
+    ),
+    "status_idle": (
+        "inativo — à espera de dados de mercado",
+        "idle — waiting for market data",
+    ),
+    "status_next_refresh": (
+        "⟳ próxima atualização em ",
+        "⟳ next refresh in ",
+    ),
+    "status_last_update": (
+        "   ·   última atualização há ",
+        "   ·   last update ",
+    ),
+    "status_ago_suffix": ("", " ago"),
+    # Table, cards and quote status
+    "not_available": ("N/D", "N/A"),
+    "status_offline": ("offline", "offline"),
+    "status_stale": ("antigo", "stale"),
+    "status_live": ("direto", "live"),
+    "status_tag_offline": (" offline", " offline"),
+    "status_tag_stale": (" antigo", " stale"),
+    "header_asset": ("ATIVO", "ASSET"),
+    "header_price": ("PREÇO", "PRICE"),
+    "header_percent": ("24H %", "24H %"),
+    "header_signal": ("SINAL", "SIGNAL"),
+    "header_rsi": ("RSI", "RSI"),
+    "header_ema": ("GAP EMA", "EMA GAP"),
+    "header_macd": ("MACD", "MACD"),
+    "header_vol": ("VOL", "VOL"),
+    "header_spark": ("TENDÊNCIA", "TREND"),
+    "header_source": ("FONTE", "SOURCE"),
+    "header_updated": ("ATUAL.", "UPDATED"),
+    "header_status": ("ESTADO", "STATUS"),
+    # Signals
+    "signal_buy": ("COMPRA", "BUY"),
+    "signal_sell": ("VENDA", "SELL"),
+    "signal_hold": ("MANTER", "HOLD"),
+    "reason_trend": ("Tendência:{value:+d}", "Trend:{value:+d}"),
+    # Detail view
+    "detail_kind_crypto": ("CRIPTO", "CRYPTO"),
+    "detail_kind_stock": ("AÇÃO", "STOCK"),
+    "detail_signal": ("Sinal ", "Signal "),
+    "detail_bars": ("{count} barras", "{count} bars"),
+    "detail_mode_ohlc": ("OHLC", "OHLC"),
+    "detail_mode_close_only": ("só fecho", "close-only"),
+    "detail_synthetic_timestamps": ("tempos sintéticos", "synthetic timestamps"),
+    "chart_title": ("GRÁFICO", "CHART"),
+    "chart_empty": ("(sem barras para o gráfico)", "(no bars for chart)"),
+    "zone_oversold": ("sobrevendido", "oversold"),
+    "zone_overbought": ("sobrecomprado", "overbought"),
+    "zone_neutral": ("neutro", "neutral"),
+    "report_title": ("RELATÓRIO DO ATIVO", "ASSET REPORT"),
+    "reasons": ("Razões ", "Reasons "),
+    "price_session": ("PREÇO & SESSÃO", "PRICE & SESSION"),
+    "price": ("Preço", "Price"),
+    "indicators": ("INDICADORES", "INDICATORS"),
+    "data": ("DADOS", "DATA"),
+    "volume_24h": ("Vol. 24h", "24h Vol."),
+    "volume_day": ("Vol. dia", "Day Vol."),
+    "range_24h": ("Máx/Mín 24h", "24h High/Low"),
+    "range_day": ("Máx/Mín dia", "Day High/Low"),
+    "range_60bars": ("Mín/Máx 60b", "60b Min/Max"),
+    "macd_signal": ("MACD sinal", "MACD signal"),
+    "macd_hist": ("MACD hist", "MACD hist"),
+    "bollinger_mid": ("Bollinger méd", "Bollinger mid"),
+    "bollinger_upper": ("superior", "upper"),
+    "bollinger_lower": ("inferior", "lower"),
+    "atr_proxy": ("ATR% (aprox.)", "ATR% (proxy)"),
+    "source": ("Fonte", "Source"),
+    "state": ("Estado", "Status"),
+    "bars": ("Barras", "Bars"),
+    "timestamps": ("Tempos", "Timestamps"),
+    "timestamps_synthetic": ("sintéticos", "synthetic"),
+    "timestamps_real": ("reais", "real"),
+    "disclaimer": (
+        "não é aconselhamento financeiro",
+        "not financial advice",
+    ),
+    # Alerts and desktop notifications
+    "alert_price_above": (
+        "{ticker}: preço {price} acima de {threshold}",
+        "{ticker}: price {price} above {threshold}",
+    ),
+    "alert_price_below": (
+        "{ticker}: preço {price} abaixo de {threshold}",
+        "{ticker}: price {price} below {threshold}",
+    ),
+    "alert_percent_24h": (
+        "{ticker}: {change:+.2f}% em 24h",
+        "{ticker}: {change:+.2f}% in 24h",
+    ),
+    "alert_rsi_overbought": (
+        "{ticker}: RSI {rsi:.0f} (sobrecomprado)",
+        "{ticker}: RSI {rsi:.0f} (overbought)",
+    ),
+    "alert_rsi_oversold": (
+        "{ticker}: RSI {rsi:.0f} (sobrevendido)",
+        "{ticker}: RSI {rsi:.0f} (oversold)",
+    ),
+    "alert_signal_changed": (
+        "{ticker}: sinal mudou para {signal}",
+        "{ticker}: signal changed to {signal}",
+    ),
+    "alert_ema_cross": (
+        "{ticker}: EMA 9 cruzou {direction} da EMA 21",
+        "{ticker}: EMA 9 crossed {direction} EMA 21",
+    ),
+    "ema_direction_above": ("acima", "above"),
+    "ema_direction_below": ("abaixo", "below"),
+    "notify_title": (
+        "Painel: {count} alerta(s)",
+        "Dashboard: {count} alert(s)",
+    ),
+    # Backtest CLI
+    "bt_warning": (
+        "Aviso: o desempenho passado não é preditivo. "
+        "Apenas informativo, não é aconselhamento financeiro.",
+        "Warning: past performance is not predictive. "
+        "Informational only, not financial advice.",
+    ),
+    "bt_overlap_note": (
+        "step_hours < horizon_hours: as janelas futuras sobrepõem-se "
+        "e as amostras não são independentes",
+        "step_hours < horizon_hours: forward windows overlap and samples "
+        "are not independent",
+    ),
+    "bt_overlap_warning": (
+        "Aviso de sobreposição: step_hours ({step:g}) < horizon_hours "
+        "({horizon:g}); as janelas futuras sobrepõem-se e as amostras "
+        "não são independentes.",
+        "Overlap warning: step_hours ({step:g}) < horizon_hours "
+        "({horizon:g}); forward windows overlap and samples are not "
+        "independent.",
+    ),
+    "bt_no_bars": (
+        "Sem barras canónicas na base de dados.",
+        "No canonical bars found in the database.",
+    ),
+    "bt_title": ("Desempenho por sinal", "Signal performance"),
+    "bt_no_points": (
+        "Sem pontos de teste: histórico insuficiente, janela de "
+        "aquecimento ou falta de barras de saída.",
+        "No test points: insufficient history, warm-up window or "
+        "missing exit bars.",
+    ),
+    "bt_sweep_title": (
+        "Varrimento de limiares por ativo (70% na amostra / "
+        "30% fora da amostra)",
+        "Score threshold sweep per asset "
+        "(70% in-sample / 30% out-of-sample)",
+    ),
+    "bt_col_asset": ("Ativo", "Asset"),
+    "bt_col_signal": ("Sinal", "Signal"),
+    "bt_col_threshold": ("Limiar", "Threshold"),
+    "bt_col_split": ("Amostra", "Split"),
+    "bt_col_n": ("N", "N"),
+    "bt_col_hit": ("Acerto %", "Hit %"),
+    "bt_col_ci": ("IC95 %", "CI95 %"),
+    "bt_col_avg": ("Média %", "Avg %"),
+    "bt_col_median": ("Mediana %", "Median %"),
+    "bt_col_best": ("Melhor %", "Best %"),
+    "bt_col_worst": ("Pior %", "Worst %"),
+    "bt_col_mae": ("MAE %", "MAE %"),
+    "bt_split_in": ("na amostra", "in-sample"),
+    "bt_split_out": ("fora da amostra", "out-of-sample"),
+    "bt_json_warning": (
+        "o desempenho passado não é preditivo",
+        "past performance is not predictive",
+    ),
+    "bt_desc": (
+        "Backtest offline de sinais sobre barras SQLite canónicas "
+        "(sem rede, exceto com --backfill).",
+        "Offline signal backtest over canonical SQLite bars "
+        "(no network unless --backfill is given).",
+    ),
+    "bt_help_db": (
+        "Base de dados SQLite do histórico (predefinição: history.db do estado)",
+        "SQLite history database (default: state history.db)",
+    ),
+    "bt_help_asset": (
+        "Filtrar ativos por chave (sem distinguir maiúsculas); repetível",
+        "Filter assets by key (case-insensitive); repeatable",
+    ),
+    "bt_help_since": (
+        "Data UTC inicial (inclusive) dos pontos de teste",
+        "Inclusive UTC start date for test points",
+    ),
+    "bt_help_until": (
+        "Data UTC final (inclusive) para barras e pontos de teste",
+        "Inclusive UTC end date for bars and test points",
+    ),
+    "bt_help_step": (
+        "Horas entre pontos de teste (predefinição: 24)",
+        "Hours between test points (default: 24)",
+    ),
+    "bt_help_horizon": (
+        "Horizonte futuro em horas de relógio (predefinição: 24)",
+        "Wall-clock forward horizon in hours (default: 24)",
+    ),
+    "bt_help_format": (
+        "Formato de saída (predefinição: text)",
+        "Output format (default: text)",
+    ),
+    "bt_help_thresholds": (
+        "Limiares positivos de pontuação separados por vírgulas",
+        "Comma-separated positive score thresholds for the sweep",
+    ),
+    "bt_help_flat": (
+        "Banda neutra = M * ATR14%% (predefinição: 0.25, "
+        "alternativa 0.25%%)",
+        "Flat band = M * ATR14%% (default: 0.25, fallback 0.25%%)",
+    ),
+    "bt_help_backfill": (
+        "Obter histórico para a base de dados uma vez antes de executar",
+        "Opt-in one-time history fetch into the DB before running",
+    ),
+    "bt_err_date": (
+        "data inválida {value!r}; use AAAA-MM-DD",
+        "invalid date {value!r}; use YYYY-MM-DD",
+    ),
+    "bt_err_thresholds_empty": (
+        "os limiares de pontuação não podem estar vazios",
+        "score thresholds must not be empty",
+    ),
+    "bt_err_threshold_invalid": (
+        "limiar de pontuação inválido {value!r}",
+        "invalid score threshold {value!r}",
+    ),
+    "bt_err_threshold_positive": (
+        "os limiares de pontuação têm de ser inteiros positivos",
+        "score thresholds must be positive integers",
+    ),
+    "bt_err_step": ("--step-hours tem de ser > 0", "--step-hours must be > 0"),
+    "bt_err_horizon": (
+        "--horizon-hours tem de ser > 0",
+        "--horizon-hours must be > 0",
+    ),
+    "bt_err_flat": (
+        "--flat-atr-multiple tem de ser >= 0",
+        "--flat-atr-multiple must be >= 0",
+    ),
+    "bt_err_since_until": (
+        "--since não pode ser posterior a --until",
+        "--since must not be after --until",
+    ),
+    "bt_err_backfill": ("Falha ao obter histórico: {error}", "Backfill failed: {error}"),
+    "bt_backfilled": (
+        "{key}: {count} barras obtidas",
+        "Backfilled {key}: {count} bars",
+    ),
+    "bt_db_not_found": (
+        "Base de dados de histórico não encontrada: {path}",
+        "History database not found: {path}",
+    ),
+    "bt_db_unreadable": (
+        "Não foi possível ler a base de dados de histórico {path}: {error}",
+        "Cannot read history database {path}: {error}",
+    ),
+    "bt_overlap_stderr": (
+        "Aviso de sobreposição: {note}",
+        "Overlap warning: {note}",
+    ),
+    # Watchlist validation
+    "wl_read_error": (
+        "não foi possível ler a lista {path}: {error}",
+        "cannot read watchlist {path}: {error}",
+    ),
+    "wl_invalid": (
+        "lista inválida {path}: {error}",
+        "invalid watchlist {path}: {error}",
+    ),
+    "wl_must_be_string": ("{label} tem de ser texto", "{label} must be a string"),
+    "wl_required_non_empty": (
+        "{label} é obrigatório e não pode estar vazio",
+        "{label} is required and cannot be empty",
+    ),
+    "wl_invalid_whitespace": (
+        "{label} contém espaços inválidos ou caracteres de controlo",
+        "{label} contains invalid whitespace or control characters",
+    ),
+    "wl_ticker_format": (
+        "{label} tem de corresponder a {pattern} (máximo {max} caracteres)",
+        "{label} must match {pattern} (max {max} characters)",
+    ),
+    "wl_cannot_be_empty": (
+        "{label} não pode estar vazio",
+        "{label} cannot be empty",
+    ),
+    "wl_no_control_chars": (
+        "{label} não pode conter caracteres de controlo nem quebras de linha",
+        "{label} cannot contain control characters or newlines",
+    ),
+    "wl_max_chars": (
+        "{label} não pode exceder {max} caracteres",
+        "{label} cannot exceed {max} characters",
+    ),
+    "wl_must_be_number": ("{label} tem de ser um número", "{label} must be a number"),
+    "wl_must_be_finite": ("{label} tem de ser finito", "{label} must be finite"),
+    "wl_positive": (
+        "{label} tem de ser maior do que zero",
+        "{label} must be greater than zero",
+    ),
+    "wl_min": (
+        "{label} tem de ser pelo menos {minimum:g}",
+        "{label} must be at least {minimum:g}",
+    ),
+    "wl_max": (
+        "{label} tem de ser no máximo {maximum:g}",
+        "{label} must be at most {maximum:g}",
+    ),
+    "wl_bool": (
+        "{label} tem de ser verdadeiro ou falso",
+        "{label} must be true or false",
+    ),
+    "wl_unknown_fields": (
+        "{label} tem campos desconhecidos: {fields}",
+        "{label} has unknown field(s): {fields}",
+    ),
+    "wl_array_of_tables": (
+        "{table} tem de ser uma matriz de tabelas",
+        "{table} must be an array of tables",
+    ),
+    "wl_must_be_table": ("{label} tem de ser uma tabela", "{label} must be a table"),
+    "wl_required": ("{label}.{required} é obrigatório", "{label}.{required} is required"),
+    "wl_duplicate_asset": (
+        "chave de ativo duplicada (sem distinguir maiúsculas): {key}",
+        "duplicate asset key (case-insensitive): {key}",
+    ),
+    "wl_alerts_table": ("alerts tem de ser uma tabela", "alerts must be a table"),
+    "wl_cooldown_integer": (
+        "alerts.cooldown_minutes tem de ser um número inteiro",
+        "alerts.cooldown_minutes must be a whole number",
+    ),
+    "wl_rsi_order": (
+        "alerts.rsi_high tem de ser maior do que alerts.rsi_low",
+        "alerts.rsi_high must be greater than alerts.rsi_low",
+    ),
+    "wl_alerts_asset_array": (
+        "alerts.asset tem de ser uma matriz de tabelas",
+        "alerts.asset must be an array of tables",
+    ),
+    "wl_asset_non_empty": (
+        "{label}.asset tem de ser texto não vazio",
+        "{label}.asset must be a non-empty string",
+    ),
+    "wl_unknown_alert_asset": (
+        "{label}.asset não corresponde a nenhum ativo da lista: {asset}",
+        "{label}.asset does not match any watchlist asset: {asset}",
+    ),
+    "wl_duplicate_alert_rule": (
+        "regra duplicada em alerts.asset para {asset}",
+        "duplicate alert rule in alerts.asset for {asset}",
+    ),
+    "wl_price_order": (
+        "{label}.price_below tem de ser menor do que price_above",
+        "{label}.price_below must be less than price_above",
+    ),
+    "wl_empty": (
+        "a lista tem de conter pelo menos uma criptomoeda ou ação",
+        "watchlist must contain at least one crypto or stock asset",
+    ),
+}
+
+
+def _normalize_language(value: object) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().lower().replace("_", "-")
+    if normalized == "pt" or normalized.startswith("pt-"):
+        return LANGUAGE_PT_PT
+    if normalized == "en" or normalized.startswith("en-"):
+        return LANGUAGE_EN
+    return None
+
+
+def detect_system_language(env: Optional[dict[str, str]] = None) -> str:
+    """Map the system locale to PT-PT (pt*) or English (everything else)."""
+    values = os.environ if env is None else env
+    for name in ("LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"):
+        raw = values.get(name, "").strip()
+        if not raw:
+            continue
+        language = _normalize_language(raw.split(":", 1)[0].split(".", 1)[0])
+        return language if language is not None else LANGUAGE_EN
+    try:
+        current = locale.getlocale()[0] or ""
+    except (ValueError, TypeError):
+        current = ""
+    return _normalize_language(current) or DEFAULT_LANGUAGE
+
+
+def get_language() -> str:
+    return _language
+
+
+def set_language(language: str) -> str:
+    normalized = _normalize_language(language)
+    global _language
+    if normalized is None:
+        normalized = DEFAULT_LANGUAGE
+    _language = normalized
+    return _language
+
+
+def load_saved_language(path: Optional[Path] = None) -> Optional[str]:
+    """Read the manual language choice from settings.toml, ignoring bad data."""
+    settings_path = Path(path) if path is not None else default_settings_path()
+    if not settings_path.exists():
+        return None
+    try:
+        data = tomllib.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        logger.warning("Ignoring unreadable settings %s: %s", settings_path, exc)
+        return None
+    return _normalize_language(data.get("language"))
+
+
+def save_language(language: str, path: Optional[Path] = None) -> bool:
+    """Persist the manual language choice, returning True when written."""
+    normalized = _normalize_language(language)
+    if normalized is None:
+        return False
+    settings_path = Path(path) if path is not None else default_settings_path()
+    try:
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        settings_path.write_text(
+            f'language = "{normalized}"\n', encoding="utf-8"
+        )
+    except OSError as exc:
+        logger.warning("Could not write settings %s: %s", settings_path, exc)
+        return False
+    return True
+
+
+def configure_language(path: Optional[Path] = None) -> str:
+    """Apply manual override when present, otherwise the system locale."""
+    saved = load_saved_language(path)
+    return set_language(saved if saved is not None else detect_system_language())
+
+
+def translate(_key: str, **values: object) -> str:
+    entry = _CATALOG.get(_key)
+    if entry is None:
+        text = _key
+    elif _language == LANGUAGE_PT_PT:
+        text = entry[0]
+    else:
+        text = entry[1]
+    if values:
+        return text.format(**values)
+    return text
+
+
+t = translate
+_language = detect_system_language()
+
+
+def signal_label(label: str) -> str:
+    """Translate canonical stored signal labels for display only."""
+    mapping = {
+        "COMPRA": "signal_buy",
+        "VENDA": "signal_sell",
+        "MANTER": "signal_hold",
+    }
+    key = mapping.get(label)
+    return t(key) if key is not None else label

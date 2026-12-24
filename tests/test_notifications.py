@@ -19,21 +19,21 @@ def _alerts(count):
 
 def test_format_summary_title_and_body_truncated_to_five_lines():
     title, body = format_summary(_alerts(7))
-    assert title == "Dashboard: 7 alerta(s)"
+    assert title == "Painel: 7 alerta(s)"
     lines = body.splitlines()
     assert len(lines) == 5
     assert lines[0] == "BTC: alerta 1"
     assert lines[-1] == "BTC: alerta 5"
 
     empty_title, empty_body = format_summary([])
-    assert empty_title == "Dashboard: 0 alerta(s)"
+    assert empty_title == "Painel: 0 alerta(s)"
     assert empty_body == ""
 
 
 @pytest.mark.asyncio
 async def test_send_desktop_missing_notify_send_returns_false(monkeypatch):
     monkeypatch.setattr(notifications.shutil, "which", lambda name: None)
-    assert await send_desktop("Dashboard: 1 alerta(s)", "BTC: teste") is False
+    assert await send_desktop("Painel: 1 alerta(s)", "BTC: teste") is False
 
 
 @pytest.mark.asyncio
@@ -64,14 +64,14 @@ async def test_send_desktop_passes_title_and_body(tmp_path, monkeypatch):
     script.chmod(0o755)
 
     result = await send_desktop(
-        "Dashboard: 1 alerta(s)",
+        "Painel: 1 alerta(s)",
         "BTC: +5.00% em 24h",
         executable=str(script),
     )
 
     assert result is True
     assert out.read_text(encoding="utf-8") == (
-        "Dashboard: 1 alerta(s)\nBTC: +5.00% em 24h"
+        "Painel: 1 alerta(s)\nBTC: +5.00% em 24h"
     )
 
 

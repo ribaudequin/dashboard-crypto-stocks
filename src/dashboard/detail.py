@@ -15,7 +15,9 @@ from dashboard.analysis import (
     RSI_OVERSOLD,
     ema,
 )
+from dashboard.i18n import signal_label, t
 from dashboard.logos import LOGO_LINES, LOGO_WIDTH, asset_accent, logo_lines
+from dashboard.watchlist import currency_symbol
 from dashboard.widgets import (
     COLOR_DOWN,
     COLOR_FLAT,
@@ -43,6 +45,7 @@ BRAILLE_BASE = 0x2800
 @dataclass(frozen=True)
 class _DetailContext:
     key: str
+    currency: str
     ticker: str
     name: str
     accent: str
@@ -53,10 +56,10 @@ class _DetailContext:
     closes: list[float]
 
 
-def _dash_price(value: Optional[float]) -> str:
+def _dash_price(value: Optional[float], currency: str) -> str:
     if value is None or not math.isfinite(value):
         return "—"
-    return f"${value:,.2f}"
+    return f"{currency}{value:,.2f}"
 
 
 def _signed_number(value: Optional[float]) -> str:
@@ -96,6 +99,7 @@ def _detail_context(data) -> _DetailContext:
     accent = asset_accent(key) if key else COLOR_TEXT
     return _DetailContext(
         key=key,
+        currency=currency_symbol(key),
         ticker=ticker,
         name=name,
         accent=accent,
@@ -153,14 +157,14 @@ def _build_detail_header(ctx: _DetailContext, width: int) -> list[Text]:
     if ctx.name and ctx.name != ctx.ticker:
         line0.append(f" {ctx.name}", style=ctx.accent)
     if ctx.key:
-        kind = "CRIPTO" if ctx.is_crypto else "AÇÃO"
+        kind = t("detail_kind_crypto" if ctx.is_crypto else "detail_kind_stock")
         line0.append(f" · {kind}", style=COLOR_MUTED)
 
     line1 = Text()
     price = quote.price if quote is not None else None
     percent = quote.change_percent_24h if quote is not None else None
     change_abs = quote.change_24h if quote is not None else None
-    line1.append(_dash_price(price), style=f"bold {COLOR_TEXT}")
+    line1.append(_dash_price(price, ctx.currency), style=f"bold {COLOR_TEXT}")
     line1.append("  24h ", style=COLOR_MUTED)
     if percent is None:
         line1.append("—", style=COLOR_MUTED)
@@ -171,11 +175,11 @@ def _build_detail_header(ctx: _DetailContext, width: int) -> list[Text]:
         line1.append(change_text, style=f"bold {change_color(percent)}")
     line1.append("  ")
     if signal is None:
-        line1.append("Sinal ", style=COLOR_MUTED)
+        line1.append(t("detail_signal"), style=COLOR_MUTED)
         line1.append("—", style=COLOR_MUTED)
     else:
         line1.append(
-            f"{signal.icon} {signal.label}",
+            f"{signal.icon} {signal_label(signal.label)}",
             style=f"bold {SIGNAL_COLORS[signal.label]}",
         )
         line1.append(f" ({signal.score:+d})", style=COLOR_TEXT)
@@ -193,12 +197,18 @@ def _build_detail_header(ctx: _DetailContext, width: int) -> list[Text]:
     line2.append(updated_text, style=COLOR_MUTED)
 
     line3 = Text()
-    line3.append(f"{len(ctx.bars)} barras", style=COLOR_MUTED)
+    line3.append(t("detail_bars", count=len(ctx.bars)), style=COLOR_MUTED)
     if ctx.bars:
-        mode = "OHLC" if _bars_are_ohlc(ctx.bars) else "close-only"
+        mode = t(
+            "detail_mode_ohlc"
+            if _bars_are_ohlc(ctx.bars)
+            else "detail_mode_close_only"
+        )
         line3.append(f" · {mode}", style=COLOR_MUTED)
     if any(getattr(bar, "synthetic_ts", False) for bar in ctx.bars):
-        line3.append(" · timestamps sintéticos", style=COLOR_STALE)
+        line3.append(
+            " · " + t("detail_synthetic_timestamps"), style=COLOR_STALE
+        )
 
     text_lines = [_clip_line(line, text_width) for line in (line0, line1, line2, line3)]
     logos = (
@@ -251,19 +261,24 @@ def _build_detail_chart(ctx: _DetailContext, width: int, height: int) -> list[Te
     use_ohlc = _bars_are_ohlc(bars)
 
     title = Text()
-    title.append("GRÁFICO", style=f"bold {ctx.accent}")
-    title.append(f" · {len(bars)} barras", style=COLOR_MUTED)
+    title.append(t("chart_title"), style=f"bold {ctx.accent}")
+    title.append(
+        " · " + t("detail_bars", count=len(bars)), style=COLOR_MUTED
+    )
     if bars:
-        title.append(f" · {'OHLC' if use_ohlc else 'close-only'}", style=COLOR_MUTED)
+        mode = t("detail_mode_ohlc" if use_ohlc else "detail_mode_close_only")
+        title.append(f" · {mode}", style=COLOR_MUTED)
         interval = _bar_interval_label(bars)
         if interval:
             title.append(f" · {interval}", style=COLOR_MUTED)
         if any(getattr(bar, "synthetic_ts", False) for bar in bars):
-            title.append(" · tempos sintéticos", style=COLOR_STALE)
+            title.append(
+                " · " + t("detail_synthetic_timestamps"), style=COLOR_STALE
+            )
     if height == 1:
         return [_clip_line(title, width)]
     if not bars:
-        placeholder = Text("(sem barras para o gráfico)", style=f"italic {COLOR_MUTED}")
+        placeholder = Text(t("chart_empty"), style=f"italic {COLOR_MUTED}")
         return [_clip_line(title, width), _clip_line(placeholder, width)][:height]
 
     closes = [float(bar.close) for bar in bars]
@@ -295,7 +310,10 @@ def _build_detail_chart(ctx: _DetailContext, width: int, height: int) -> list[Te
         level_values = [
             top - (top - bottom) * row / (plot_rows - 1) for row in level_rows
         ]
-    labels = {row: _dash_price(value) for row, value in zip(level_rows, level_values)}
+    labels = {
+        row: _dash_price(value, ctx.currency)
+        for row, value in zip(level_rows, level_values)
+    }
     label_width = min(max(len(label) for label in labels.values()), max(4, width // 3))
     interior_w = max(1, width - label_width - 4)
     dot_cols = interior_w * 2
@@ -427,10 +445,10 @@ def _rsi_zone(value: Optional[float]) -> Optional[str]:
     if value is None or not math.isfinite(value):
         return None
     if value <= RSI_OVERSOLD:
-        return "sobrevendido"
+        return t("zone_oversold")
     if value >= RSI_OVERBOUGHT:
-        return "sobrecomprado"
-    return "neutro"
+        return t("zone_overbought")
+    return t("zone_neutral")
 
 
 def _build_detail_report(
@@ -462,8 +480,8 @@ def _build_detail_report(
     ema_fast_text = "—"
     ema_slow_text = "—"
     if len(closes) >= MIN_HISTORY:
-        ema_fast_text = _dash_price(ema(closes, EMA_FAST))
-        ema_slow_text = _dash_price(ema(closes, EMA_SLOW))
+        ema_fast_text = _dash_price(ema(closes, EMA_FAST), ctx.currency)
+        ema_slow_text = _dash_price(ema(closes, EMA_SLOW), ctx.currency)
     gap = indicators.ema_gap if indicators is not None else None
     macd_result = indicators.macd if indicators is not None else None
     macd_text = _signed_number(macd_result.macd if macd_result else None)
@@ -471,11 +489,13 @@ def _build_detail_report(
     macd_hist_text = _signed_number(macd_result.histogram if macd_result else None)
     histogram_pct = macd_result.histogram_pct if macd_result else None
     bollinger = indicators.bollinger if indicators is not None else None
-    bollinger_mid = _dash_price(bollinger.mid if bollinger else None)
-    bollinger_upper = _dash_price(bollinger.upper if bollinger else None)
-    bollinger_lower = _dash_price(bollinger.lower if bollinger else None)
+    bollinger_mid = _dash_price(bollinger.mid if bollinger else None, ctx.currency)
+    bollinger_upper = _dash_price(bollinger.upper if bollinger else None, ctx.currency)
+    bollinger_lower = _dash_price(bollinger.lower if bollinger else None, ctx.currency)
     atr_result = indicators.atr if indicators is not None else None
-    atr_label = "ATR% (proxy)" if atr_result is not None and atr_result.is_proxy else "ATR%"
+    atr_label = (
+        t("atr_proxy") if atr_result is not None and atr_result.is_proxy else "ATR%"
+    )
     atr_text = (
         f"{atr_result.value_percent:.2f}%"
         if atr_result is not None and math.isfinite(atr_result.value_percent)
@@ -490,22 +510,26 @@ def _build_detail_report(
         source_label = PRO_SOURCE_LABELS.get(quote.source, quote.source)
     status_text, status_color = _quote_status(quote)
     updated_text = format_updated_at(quote.updated_at if quote is not None else None)
-    volume_label = "Vol. 24h" if ctx.is_crypto else "Vol. dia"
-    range_label = "Máx/Mín 24h" if ctx.is_crypto else "Máx/Mín dia"
-    bars_mode = "OHLC" if _bars_are_ohlc(ctx.bars) else "close-only"
+    volume_label = t("volume_24h" if ctx.is_crypto else "volume_day")
+    range_label = t("range_24h" if ctx.is_crypto else "range_day")
+    bars_mode = t(
+        "detail_mode_ohlc"
+        if _bars_are_ohlc(ctx.bars)
+        else "detail_mode_close_only"
+    )
     timestamps = (
-        "sintéticos"
+        t("timestamps_synthetic")
         if any(getattr(bar, "synthetic_ts", False) for bar in ctx.bars)
-        else "reais"
+        else t("timestamps_real")
     )
 
     signal_line = Text()
-    signal_line.append("Sinal  ", style=COLOR_MUTED)
+    signal_line.append(t("detail_signal").rstrip() + "  ", style=COLOR_MUTED)
     if signal is None:
         signal_line.append("—", style=COLOR_MUTED)
     else:
         signal_line.append(
-            f"{signal.icon} {signal.label}",
+            f"{signal.icon} {signal_label(signal.label)}",
             style=f"bold {SIGNAL_COLORS[signal.label]}",
         )
         signal_line.append(f" ({signal.score:+d})", style=COLOR_TEXT)
@@ -513,7 +537,7 @@ def _build_detail_report(
     if compact:
         lines: list[Text] = [signal_line]
         reasons_line = Text()
-        reasons_line.append("Razões ", style=COLOR_MUTED)
+        reasons_line.append(t("reasons"), style=COLOR_MUTED)
         if signal is not None and signal.reasons:
             reasons_line.append(" · ".join(signal.reasons), style=COLOR_TEXT)
         else:
@@ -534,7 +558,7 @@ def _build_detail_report(
         macd_line = Text()
         macd_line.append("MACD ", style=COLOR_MUTED)
         macd_line.append(macd_text, style=COLOR_TEXT)
-        macd_line.append(" · sinal ", style=COLOR_MUTED)
+        macd_line.append(" · " + t("macd_signal").removeprefix("MACD ") + " ", style=COLOR_MUTED)
         macd_line.append(macd_signal_text, style=COLOR_TEXT)
         macd_line.append(" · hist ", style=COLOR_MUTED)
         macd_line.append(macd_hist_text, style=COLOR_TEXT)
@@ -544,11 +568,11 @@ def _build_detail_report(
         lines.append(macd_line)
 
         bollinger_line = Text()
-        bollinger_line.append("Bollinger mid ", style=COLOR_MUTED)
+        bollinger_line.append(t("bollinger_mid") + " ", style=COLOR_MUTED)
         bollinger_line.append(bollinger_mid, style=COLOR_TEXT)
-        bollinger_line.append(" · upper ", style=COLOR_MUTED)
+        bollinger_line.append(" · " + t("bollinger_upper") + " ", style=COLOR_MUTED)
         bollinger_line.append(bollinger_upper, style=COLOR_TEXT)
-        bollinger_line.append(" · lower ", style=COLOR_MUTED)
+        bollinger_line.append(" · " + t("bollinger_lower") + " ", style=COLOR_MUTED)
         bollinger_line.append(bollinger_lower, style=COLOR_TEXT)
         lines.append(bollinger_line)
 
@@ -562,17 +586,18 @@ def _build_detail_report(
         range_line = Text()
         range_line.append(f"{range_label} ", style=COLOR_MUTED)
         range_line.append(
-            f"{_dash_price(high)} / {_dash_price(low)}", style=COLOR_TEXT
+            f"{_dash_price(high, ctx.currency)} / {_dash_price(low, ctx.currency)}",
+            style=COLOR_TEXT,
         )
         range_line.append(" · min ", style=COLOR_MUTED)
-        range_line.append(_dash_price(min_price), style=COLOR_TEXT)
+        range_line.append(_dash_price(min_price, ctx.currency), style=COLOR_TEXT)
         range_line.append(" · max ", style=COLOR_MUTED)
-        range_line.append(_dash_price(max_price), style=COLOR_TEXT)
+        range_line.append(_dash_price(max_price, ctx.currency), style=COLOR_TEXT)
         lines.append(range_line)
 
-        lines.append(Text("not financial advice", style=f"italic {COLOR_MUTED}"))
+        lines.append(Text(t("disclaimer"), style=f"italic {COLOR_MUTED}"))
     else:
-        lines = [Text("RELATÓRIO DO ATIVO", style=f"bold {ctx.accent}"), signal_line]
+        lines = [Text(t("report_title"), style=f"bold {ctx.accent}"), signal_line]
         if signal is not None and signal.reasons:
             for reason in signal.reasons:
                 reason_line = Text()
@@ -582,8 +607,8 @@ def _build_detail_report(
         else:
             lines.append(Text("  · —", style=COLOR_MUTED))
         lines.append(Text())
-        lines.append(Text("PREÇO & SESSÃO", style=f"bold {COLOR_MUTED}"))
-        lines.append(_field_line("Preço", _dash_price(price)))
+        lines.append(Text(t("price_session"), style=f"bold {COLOR_MUTED}"))
+        lines.append(_field_line(t("price"), _dash_price(price, ctx.currency)))
         if percent is None:
             change_value, change_style = "—", COLOR_MUTED
         else:
@@ -594,18 +619,19 @@ def _build_detail_report(
         lines.append(_field_line("24h", change_value, value_style=change_style))
         lines.append(
             _field_line(
-                range_label, f"{_dash_price(high)} / {_dash_price(low)}"
+                range_label,
+                f"{_dash_price(high, ctx.currency)} / {_dash_price(low, ctx.currency)}",
             )
         )
         lines.append(_field_line(volume_label, format_volume(volume)))
         lines.append(
             _field_line(
-                "Mín/Máx 60b",
-                f"min {_dash_price(min_price)} · max {_dash_price(max_price)}",
+                t("range_60bars"),
+                f"min {_dash_price(min_price, ctx.currency)} · max {_dash_price(max_price, ctx.currency)}",
             )
         )
         lines.append(Text())
-        lines.append(Text("INDICADORES", style=f"bold {COLOR_MUTED}"))
+        lines.append(Text(t("indicators"), style=f"bold {COLOR_MUTED}"))
         zone = _rsi_zone(rsi_value)
         rsi_value_text = f"{rsi_text} ({zone})" if zone else rsi_text
         lines.append(_field_line("RSI(14)", rsi_value_text))
@@ -617,30 +643,30 @@ def _build_detail_report(
             )
         )
         lines.append(_field_line("MACD", macd_text))
-        lines.append(_field_line("MACD sinal", macd_signal_text))
+        lines.append(_field_line(t("macd_signal"), macd_signal_text))
         lines.append(
             _field_line(
-                "MACD hist",
+                t("macd_hist"),
                 f"{macd_hist_text} ({format_percent_only(histogram_pct)})",
             )
         )
-        lines.append(_field_line("Bollinger mid", bollinger_mid))
-        lines.append(_field_line("upper", bollinger_upper))
-        lines.append(_field_line("lower", bollinger_lower))
+        lines.append(_field_line(t("bollinger_mid"), bollinger_mid))
+        lines.append(_field_line(t("bollinger_upper"), bollinger_upper))
+        lines.append(_field_line(t("bollinger_lower"), bollinger_lower))
         lines.append(_field_line(atr_label, atr_text))
         lines.append(Text())
-        lines.append(Text("DADOS", style=f"bold {COLOR_MUTED}"))
-        lines.append(_field_line("Fonte", source_label))
+        lines.append(Text(t("data"), style=f"bold {COLOR_MUTED}"))
+        lines.append(_field_line(t("source"), source_label))
         state_line = Text()
-        state_line.append(f"  {'Estado':<13} ", style=COLOR_MUTED)
+        state_line.append(f"  {t('state'):<13} ", style=COLOR_MUTED)
         state_line.append(status_text, style=status_color)
         state_line.append(" · ", style=COLOR_MUTED)
         state_line.append(updated_text, style=COLOR_MUTED)
         lines.append(state_line)
-        lines.append(_field_line("Barras", f"{len(ctx.bars)} · {bars_mode}"))
-        lines.append(_field_line("Tempos", timestamps))
+        lines.append(_field_line(t("bars"), f"{len(ctx.bars)} · {bars_mode}"))
+        lines.append(_field_line(t("timestamps"), timestamps))
         lines.append(Text())
-        lines.append(Text("not financial advice", style=f"italic {COLOR_MUTED}"))
+        lines.append(Text(t("disclaimer"), style=f"italic {COLOR_MUTED}"))
 
     return [_clip_line(line, width) for line in lines[:height]]
 

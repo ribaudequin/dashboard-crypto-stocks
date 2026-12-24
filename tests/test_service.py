@@ -71,10 +71,11 @@ def _series(
     )
 
 
-def _watchlist_with(crypto=(), stocks=()):
+def _watchlist_with(crypto=(), stocks=(), psi20=()):
     return Watchlist(
         crypto=tuple(crypto),
         stocks=tuple(stocks),
+        psi20=tuple(psi20),
         alerts=AlertRules(),
         source="file",
     )
@@ -396,6 +397,38 @@ async def test_refresh_all_uses_active_watchlist_and_copies_metadata(monkeypatch
     assert svc.get_quote("wrapped-bitcoin").day_low == 90.0
     assert svc.get_quote("NVDA").symbol == "NVX"
     assert svc.get_quote("NVDA").name == "Nvidia Custom"
+
+
+@pytest.mark.asyncio
+async def test_refresh_all_fetches_psi20_symbols_as_stocks(monkeypatch):
+    """PSI-20 specs are fetched through the stock client and keep spec metadata."""
+    captured = {}
+
+    async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
+        return {}, {}
+
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
+        captured["symbols"] = list(symbols)
+        return {symbol: _make_quote(symbol, 5.5, 1.0) for symbol in symbols}, {}
+
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+
+    watchlist = _watchlist_with(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),),
+        stocks=(AssetSpec("NVDA", "stock", "NVDA", "NVIDIA"),),
+        psi20=(
+            AssetSpec("CTT.LS", "stock", "CTT", "CTT"),
+            AssetSpec("EDP.LS", "stock", "EDP", "EDP"),
+        ),
+    )
+    svc = DashboardService(watchlist=watchlist)
+    await svc.refresh_all()
+
+    assert captured["symbols"] == ["NVDA", "CTT.LS", "EDP.LS"]
+    assert svc.get_quote("CTT.LS").price == 5.5
+    assert svc.get_quote("CTT.LS").symbol == "CTT"
+    assert svc.get_quote("EDP.LS").symbol == "EDP"
 
 
 @pytest.mark.asyncio
@@ -815,7 +848,7 @@ async def test_alert_cycle_baseline_fires_once_and_notifies_summary(monkeypatch)
 
     _set_service_clock(monkeypatch, base + 60)
     await svc.refresh_all()
-    assert calls == [("Dashboard: 1 alerta(s)", "BTC: +10.00% em 24h")]
+    assert calls == [("Painel: 1 alerta(s)", "BTC: +10.00% em 24h")]
     assert [alert.kind for alert in svc.last_cycle_alerts] == [
         KIND_PERCENT_CHANGE
     ]
@@ -966,7 +999,7 @@ async def test_restart_retains_alert_cooldown_and_active_state(monkeypatch, tmp_
         await svc2.refresh_all()  # re-arm after cooldown
         _set_service_clock(monkeypatch, base + 1020)
         await svc2.refresh_all()  # cooldown elapsed: fires
-        assert calls2 == [("Dashboard: 1 alerta(s)", "BTC: +10.00% em 24h")]
+        assert calls2 == [("Painel: 1 alerta(s)", "BTC: +10.00% em 24h")]
 
         state = store2.get_alert_state("bitcoin", KIND_PERCENT_CHANGE)
         assert state is not None

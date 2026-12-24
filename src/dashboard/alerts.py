@@ -11,8 +11,9 @@ from dataclasses import dataclass, replace
 from typing import Any, Mapping, Optional, Sequence
 
 from dashboard.analysis import compute_indicators
+from dashboard.i18n import signal_label, t
 from dashboard.series import Bar
-from dashboard.watchlist import AlertRules, AssetAlertRule
+from dashboard.watchlist import AlertRules, AssetAlertRule, currency_symbol
 
 # Rule kinds (also stored in the alerts/alert_state tables)
 KIND_PRICE_ABOVE = "price_above"
@@ -117,10 +118,10 @@ def _asset_rule(asset: str, rules: AlertRules) -> Optional[AssetAlertRule]:
     return None
 
 
-def _fmt_price(value: Optional[float]) -> str:
+def _fmt_price(value: Optional[float], currency: str) -> str:
     if value is None or not math.isfinite(value):
         return "—"
-    return f"${value:,.2f}"
+    return f"{currency}{value:,.2f}"
 
 
 def evaluate(
@@ -146,6 +147,7 @@ def evaluate(
     baseline = is_baseline_cycle(previous_snapshot, rules, now_ts)
     cooldown_seconds = int(rules.cooldown_minutes) * 60
     ticker = getattr(quote, "symbol", None) or asset.upper()
+    currency = currency_symbol(asset)
     alerts: list[Alert] = []
     updated: list[AlertState] = []
 
@@ -174,7 +176,12 @@ def evaluate(
         _level(
             KIND_PRICE_ABOVE,
             condition,
-            f"{ticker}: preço {_fmt_price(price)} acima de {_fmt_price(threshold)}",
+            t(
+                "alert_price_above",
+                ticker=ticker,
+                price=_fmt_price(price, currency),
+                threshold=_fmt_price(threshold, currency),
+            ),
         )
     if asset_rule is not None and asset_rule.price_below is not None:
         threshold = asset_rule.price_below
@@ -182,14 +189,23 @@ def evaluate(
         _level(
             KIND_PRICE_BELOW,
             condition,
-            f"{ticker}: preço {_fmt_price(price)} abaixo de {_fmt_price(threshold)}",
+            t(
+                "alert_price_below",
+                ticker=ticker,
+                price=_fmt_price(price, currency),
+                threshold=_fmt_price(threshold, currency),
+            ),
         )
 
     change_percent = getattr(quote, "change_percent_24h", None)
     change_ok = change_percent is not None and math.isfinite(change_percent)
     if rules.percent_change_abs > 0:
         condition = change_ok and abs(change_percent) >= rules.percent_change_abs
-        message = f"{ticker}: {change_percent:+.2f}% em 24h" if change_ok else ""
+        message = (
+            t("alert_percent_24h", ticker=ticker, change=change_percent)
+            if change_ok
+            else ""
+        )
         _level(KIND_PERCENT_CHANGE, condition, message)
 
     rsi_value = indicators.rsi
@@ -197,12 +213,12 @@ def evaluate(
     _level(
         KIND_RSI_HIGH,
         rsi_ok and rsi_value > rules.rsi_high,
-        f"{ticker}: RSI {rsi_value:.0f} (sobrecomprado)" if rsi_ok else "",
+        t("alert_rsi_overbought", ticker=ticker, rsi=rsi_value) if rsi_ok else "",
     )
     _level(
         KIND_RSI_LOW,
         rsi_ok and rsi_value < rules.rsi_low,
-        f"{ticker}: RSI {rsi_value:.0f} (sobrevendido)" if rsi_ok else "",
+        t("alert_rsi_oversold", ticker=ticker, rsi=rsi_value) if rsi_ok else "",
     )
 
     signal = indicators.signal
@@ -222,7 +238,11 @@ def evaluate(
                 Alert(
                     asset=asset,
                     kind=KIND_SIGNAL_CHANGE,
-                    message=f"{ticker}: sinal mudou para {current_signal}",
+                    message=t(
+                        "alert_signal_changed",
+                        ticker=ticker,
+                        signal=signal_label(current_signal),
+                    ),
                     ts=now_ts,
                 )
             )
@@ -244,12 +264,18 @@ def evaluate(
             and sign != current_state.last_sign
             and _cooldown_allows(current_state, now_ts, cooldown_seconds)
         ):
-            direction = "acima" if sign > 0 else "abaixo"
+            direction = t(
+                "ema_direction_above" if sign > 0 else "ema_direction_below"
+            )
             alerts.append(
                 Alert(
                     asset=asset,
                     kind=KIND_EMA_CROSS,
-                    message=f"{ticker}: EMA 9 cruzou {direction} da EMA 21",
+                    message=t(
+                        "alert_ema_cross",
+                        ticker=ticker,
+                        direction=direction,
+                    ),
                     ts=now_ts,
                 )
             )

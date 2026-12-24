@@ -364,7 +364,7 @@ class DashboardService:
         cycle_ts = int(cycle_now.timestamp())
 
         crypto_keys = [spec.key for spec in watchlist.crypto]
-        stock_keys = [spec.key for spec in watchlist.stocks]
+        stock_keys = [spec.key for spec in watchlist.stocks + watchlist.psi20]
         crypto_due = await self._seed_due_map(crypto_keys, cycle_ts)
         stock_due = await self._seed_due_map(stock_keys, cycle_ts)
         due_by_key = {**crypto_due, **stock_due}
@@ -389,7 +389,7 @@ class DashboardService:
                 if series is not None and due_by_key.get(crypto_id, True):
                     histories[crypto_id] = series
 
-        if watchlist.stocks:
+        if stock_keys:
             need_history = any(stock_due.get(key, True) for key in stock_keys)
             logger.info("Fetching stock quotes")
             stock_quotes, stock_history = await fetch_stock_quotes(

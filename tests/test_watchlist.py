@@ -166,6 +166,7 @@ cooldown_minutes = 15
     assert watchlist.error
     assert len(watchlist.crypto) == 4
     assert len(watchlist.stocks) == 9
+    assert len(watchlist.psi20) == 5
 
 
 def test_invalid_toml_returns_defaults_with_readable_error(tmp_path, caplog):
@@ -175,8 +176,8 @@ def test_invalid_toml_returns_defaults_with_readable_error(tmp_path, caplog):
     errors = [r for r in caplog.records if r.name == "dashboard.watchlist"]
     assert len(errors) == 1
     assert watchlist.source == "defaults"
-    assert watchlist.error and "cannot read watchlist" in watchlist.error
-    assert len(watchlist.all_specs()) == 13
+    assert watchlist.error and "não foi possível ler a lista" in watchlist.error
+    assert len(watchlist.all_specs()) == 18
 
 
 def test_unreadable_utf8_file_returns_defaults_with_error(tmp_path):
@@ -207,10 +208,16 @@ symbol = "amd"
 [[stock]]
 symbol = "AMD"
 """,
+        """
+[[stock]]
+symbol = "EDP.LS"
+[[psi20]]
+symbol = "edp.ls"
+""",
     ):
         watchlist = load_watchlist(_write(tmp_path, text))
         assert watchlist.source == "defaults"
-        assert watchlist.error and "duplicate asset key" in watchlist.error
+        assert watchlist.error and "chave de ativo duplicada" in watchlist.error
 
 
 def test_missing_required_asset_key_fails(tmp_path):
@@ -296,7 +303,7 @@ price_above = 100
     )
     watchlist = load_watchlist(path)
     assert watchlist.source == "defaults"
-    assert watchlist.error and "does not match" in watchlist.error
+    assert watchlist.error and "não corresponde" in watchlist.error
 
 
 def test_alert_reference_lookup_is_case_insensitive_for_stocks(tmp_path):
@@ -335,7 +342,7 @@ price_below = 50
     )
     watchlist = load_watchlist(path)
     assert watchlist.source == "defaults"
-    assert watchlist.error and "duplicate alerts.asset" in watchlist.error
+    assert watchlist.error and "regra duplicada em alerts.asset" in watchlist.error
 
 
 def test_invalid_alert_values_fail(tmp_path):
@@ -381,7 +388,43 @@ def test_defaults_match_expected_metadata():
     watchlist = default_watchlist()
     assert len(watchlist.crypto) == 4
     assert len(watchlist.stocks) == 9
+    assert len(watchlist.psi20) == 5
     assert watchlist.source == "defaults"
     assert [spec.kind for spec in watchlist.crypto] == ["crypto"] * 4
     assert [spec.kind for spec in watchlist.stocks] == ["stock"] * 9
     assert all(spec.kind == "stock" for spec in watchlist.stocks)
+    assert [spec.key for spec in watchlist.psi20] == [
+        "CTT.LS",
+        "GALP.LS",
+        "PHR.LS",
+        "RENE.LS",
+        "EDP.LS",
+    ]
+    assert [(spec.ticker, spec.name) for spec in watchlist.psi20] == [
+        ("CTT", "CTT"),
+        ("GALP", "Galp"),
+        ("PHR", "Pharol"),
+        ("REN", "REN"),
+        ("EDP", "EDP"),
+    ]
+    assert all(spec.kind == "stock" for spec in watchlist.psi20)
+    assert len(watchlist.all_specs()) == 18
+
+
+def test_psi20_section_parses_as_stock_with_display_ticker(tmp_path):
+    path = _write(
+        tmp_path,
+        """
+[[psi20]]
+symbol = "edp.ls"
+""",
+    )
+    watchlist = load_watchlist(path)
+    assert watchlist.source == "file"
+    assert watchlist.crypto == () and watchlist.stocks == ()
+    assert len(watchlist.psi20) == 1
+    assert watchlist.psi20[0].key == "EDP.LS"
+    assert watchlist.psi20[0].kind == "stock"
+    assert watchlist.psi20[0].ticker == "EDP"
+    assert watchlist.psi20[0].name == "EDP"
+    assert watchlist.all_specs() == watchlist.psi20

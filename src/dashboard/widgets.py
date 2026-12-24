@@ -17,8 +17,9 @@ from dashboard.analysis import (
     technical_signal,
 )
 from dashboard.config import ASSET_NAMES, ASSET_TICKERS
+from dashboard.i18n import signal_label, t
 from dashboard.logos import LOGO_LINES, asset_accent, logo_lines
-from dashboard.watchlist import AssetSpec, MAX_NAME_LENGTH, MAX_TICKER_LENGTH
+from dashboard.watchlist import AssetSpec, MAX_NAME_LENGTH, MAX_TICKER_LENGTH, currency_symbol
 
 # Sparkline characters from lowest to highest
 _SPARKLINE_CHARS = "▁▂▃▄▅▆▇█"
@@ -45,10 +46,10 @@ SIGNAL_COLORS = {
 }
 
 
-def format_price(price: Optional[float]) -> str:
+def format_price(price: Optional[float], currency: str = "$") -> str:
     if price is None:
-        return "N/D"
-    return f"${price:,.2f}"
+        return t("not_available")
+    return f"{currency}{price:,.2f}"
 
 
 def format_change(change: Optional[float], percent: Optional[float]) -> str:
@@ -201,9 +202,9 @@ def _status_marker(quote: Optional["Quote"]) -> tuple[str, str, str]:
     if quote is None:
         return "○", COLOR_MUTED, ""
     if quote.error and quote.price is None:
-        return "○", COLOR_OFFLINE, " offline"
+        return "○", COLOR_OFFLINE, t("status_tag_offline")
     if quote.error:
-        return "◐", COLOR_STALE, " stale"
+        return "◐", COLOR_STALE, t("status_tag_stale")
     return "●", COLOR_LIVE, ""
 
 
@@ -238,7 +239,7 @@ def build_card_lines(
         line0.append(" " * line0_padding)
 
     price = quote.price if quote is not None else None
-    line1 = Text(format_price(price), style=f"bold {COLOR_TEXT}")
+    line1 = Text(format_price(price, currency_symbol(key)), style=f"bold {COLOR_TEXT}")
 
     percent = quote.change_percent_24h if quote is not None else None
     if percent is None:
@@ -261,7 +262,7 @@ def build_card_lines(
         if signal is not None:
             line2.append(" ")
             line2.append(
-                f"{signal.icon} {signal.label}",
+                f"{signal.icon} {signal_label(signal.label)}",
                 style=f"bold {SIGNAL_COLORS[signal.label]}",
             )
     else:
@@ -272,7 +273,7 @@ def build_card_lines(
         if signal is not None:
             line2.append("  ")
             line2.append(
-                f"{signal.icon} {signal.label}",
+                f"{signal.icon} {signal_label(signal.label)}",
                 style=f"bold {SIGNAL_COLORS[signal.label]}",
             )
         if tag:
@@ -330,20 +331,24 @@ PRO_COLUMN_WIDTHS = {
     "updated": 8,
     "status": 7,
 }
-PRO_COLUMN_HEADERS = {
-    "asset": "ASSET",
-    "price": "PRICE",
-    "percent": "24H %",
-    "signal": "SIGNAL",
-    "rsi": "RSI",
-    "ema": "EMA GAP",
-    "macd": "MACD",
-    "vol": "VOL",
-    "spark": "TREND",
-    "source": "SOURCE",
-    "updated": "UPDATED",
-    "status": "STATUS",
+_PRO_HEADER_KEYS = {
+    "asset": "header_asset",
+    "price": "header_price",
+    "percent": "header_percent",
+    "signal": "header_signal",
+    "rsi": "header_rsi",
+    "ema": "header_ema",
+    "macd": "header_macd",
+    "vol": "header_vol",
+    "spark": "header_spark",
+    "source": "header_source",
+    "updated": "header_updated",
+    "status": "header_status",
 }
+
+
+def pro_column_headers() -> dict[str, str]:
+    return {column: t(key) for column, key in _PRO_HEADER_KEYS.items()}
 PRO_FULL_COLUMNS = (
     "asset",
     "price",
@@ -445,25 +450,26 @@ def _quote_status(quote) -> tuple[str, str]:
     if quote is None:
         return "—", COLOR_MUTED
     if quote.is_offline:
-        return "offline", COLOR_OFFLINE
+        return t("status_offline"), COLOR_OFFLINE
     if quote.is_stale:
-        return "stale", COLOR_STALE
+        return t("status_stale"), COLOR_STALE
     if quote.is_live:
-        return "live", COLOR_LIVE
+        return t("status_live"), COLOR_LIVE
     return "—", COLOR_MUTED
 
 
 def build_table_header(columns: tuple[str, ...], widths: tuple[int, ...]) -> Text:
     """Build the column header line; all value columns align right."""
     header = Text()
+    headers = pro_column_headers()
     style = f"bold {COLOR_MUTED}"
     for i, (column, width) in enumerate(zip(columns, widths)):
         if i:
             header.append("  ")
         if column == "asset":
-            _append_cell(header, "  " + PRO_COLUMN_HEADERS[column], width, "left", style)
+            _append_cell(header, "  " + headers[column], width, "left", style)
         else:
-            _append_cell(header, PRO_COLUMN_HEADERS[column], width, "right", style)
+            _append_cell(header, headers[column], width, "right", style)
     return header
 
 
@@ -506,7 +512,13 @@ def build_table_row(
             else:
                 row.append(" " * max(0, width - 2 - len(shown_ticker)))
         elif column == "price":
-            _append_cell(row, format_price(price), width, "right", f"bold {COLOR_TEXT}")
+            _append_cell(
+                row,
+                format_price(price, currency_symbol(key)),
+                width,
+                "right",
+                f"bold {COLOR_TEXT}",
+            )
         elif column == "percent":
             _append_cell(
                 row,
@@ -520,7 +532,11 @@ def build_table_row(
                 _append_cell(row, "—", width, "right", COLOR_MUTED)
             else:
                 _append_cell(
-                    row, signal.label, width, "right", f"bold {SIGNAL_COLORS[signal.label]}"
+                    row,
+                    signal_label(signal.label),
+                    width,
+                    "right",
+                    f"bold {SIGNAL_COLORS[signal.label]}",
                 )
         elif column == "rsi":
             text = f"{rsi_value:.1f}" if rsi_value is not None else "—"

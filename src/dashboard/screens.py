@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import random
 import time
 from datetime import datetime
 from pathlib import Path
@@ -13,8 +14,13 @@ from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.screen import Screen
 from textual.widgets import Footer, Static
 
-from dashboard.config import REFRESH_INTERVAL_SECONDS
+from dashboard.config import (
+    INITIAL_REFRESH_DELAY_MAX_SECONDS,
+    REFRESH_INTERVAL_SECONDS,
+    REFRESH_JITTER_SECONDS,
+)
 from dashboard.detail import build_detail_screen
+from dashboard.i18n import t
 from dashboard.logos import asset_accent
 from dashboard.service import DashboardService
 from dashboard.watchlist import AssetSpec, Watchlist, default_watchlist, load_watchlist
@@ -30,6 +36,7 @@ from dashboard.widgets import (
 
 COLOR_ACCENT = "#22d3ee"
 COLOR_STOCKS = "#38bdf8"
+COLOR_PSI20 = "#f59e0b"
 COLOR_MUTED = "#94a3b8"
 COLOR_TEXT = "#e2e8f0"
 COLOR_UP = "#00ffa3"
@@ -43,10 +50,10 @@ LAYOUT_PROFESSIONAL = "professional"
 LAYOUT_COMPACT = "compact"
 LAYOUT_ICONS = "comfortable"
 LAYOUT_CYCLE = (LAYOUT_PROFESSIONAL, LAYOUT_COMPACT, LAYOUT_ICONS)
-LAYOUT_NOTIFICATIONS = {
-    LAYOUT_PROFESSIONAL: "Professional table layout",
-    LAYOUT_COMPACT: "Compact layout — all cards on one screen",
-    LAYOUT_ICONS: "Icon cards layout",
+LAYOUT_NOTIFICATION_KEYS = {
+    LAYOUT_PROFESSIONAL: "layout_professional",
+    LAYOUT_COMPACT: "layout_compact",
+    LAYOUT_ICONS: "layout_icons",
 }
 
 logger = logging.getLogger(__name__)
@@ -57,8 +64,27 @@ def _section_title(label: str, accent: str, count: int, *, plain: bool = False) 
     if not plain:
         title.append("▰▰ ", style=accent)
     title.append(label, style=f"bold {accent}")
-    title.append(f"   {count} assets", style=COLOR_MUTED)
+    title.append("   " + t("assets_count", count=count), style=COLOR_MUTED)
     return title
+
+
+def _back_text() -> Text:
+    back = Text()
+    back.append(t("back_bar"), style=f"bold {COLOR_ACCENT}")
+    back.append("   ·   " + t("detail_hint"), style=COLOR_MUTED)
+    return back
+
+
+def _startup_refresh_delay() -> float:
+    """Random 0–30 s delay before the first refresh to desynchronise instances."""
+    return random.uniform(0.0, INITIAL_REFRESH_DELAY_MAX_SECONDS)
+
+
+def _cycle_refresh_delay() -> float:
+    """Base refresh interval with a small random jitter per cycle."""
+    return REFRESH_INTERVAL_SECONDS + random.uniform(
+        -REFRESH_JITTER_SECONDS, REFRESH_JITTER_SECONDS
+    )
 
 
 class DashboardScreen(Screen):
@@ -68,7 +94,7 @@ class DashboardScreen(Screen):
     - professional (default): single-line table without logos or icons; coloured
       asset bar and name, price, 24h change, signal, RSI, sparkline and metadata
     - compact: three columns when wide enough, short cards with accent bar
-      (no full border), so all 13 assets fit on one screen
+      (no full border), scrolling when the list is taller than the terminal
     - icons: two-column tall rounded cards with 8-bit pixel logos
     """
 
@@ -87,6 +113,7 @@ class DashboardScreen(Screen):
         self._clock: Optional[Static] = None
         self._status: Optional[Static] = None
         self._refresh_task: Optional[asyncio.Task] = None
+        self._next_refresh_delay = float(REFRESH_INTERVAL_SECONDS)
         self._layout = LAYOUT_PROFESSIONAL
         self._pro_columns: tuple[str, ...] = ()
         self._pro_widths: tuple[int, ...] = ()
@@ -106,7 +133,7 @@ class DashboardScreen(Screen):
         watchlist = self._watchlist()
         yield Horizontal(
             Static(
-                Text("CRYPTO & STOCKS TERMINAL", style=f"bold {COLOR_ACCENT}"),
+                Text(t("app_title_upper"), style=f"bold {COLOR_ACCENT}"),
                 id="app-title",
             ),
             Static(id="clock"),
@@ -114,22 +141,34 @@ class DashboardScreen(Screen):
         )
         with ScrollableContainer(id="board"):
             yield Static(
-                _section_title("CRYPTOCURRENCIES", COLOR_ACCENT, len(watchlist.crypto), plain=True),
+                _section_title(
+                    t("section_crypto"), COLOR_ACCENT, len(watchlist.crypto), plain=True
+                ),
                 classes="section-title",
                 id="crypto-title",
             )
             yield Vertical(id="crypto-section")
             yield Static(
-                _section_title("STOCKS · NASDAQ", COLOR_STOCKS, len(watchlist.stocks), plain=True),
+                _section_title(
+                    t("section_stocks"), COLOR_STOCKS, len(watchlist.stocks), plain=True
+                ),
                 classes="section-title",
                 id="stocks-title",
             )
             yield Vertical(id="stocks-section")
-        back = Text()
-        back.append("← Voltar [Esc]", style=f"bold {COLOR_ACCENT}")
-        back.append("   ·   ↑↓ / j k mudar ativo", style=COLOR_MUTED)
+            yield Static(
+                _section_title(
+                    t("section_psi20"),
+                    COLOR_PSI20,
+                    len(watchlist.psi20),
+                    plain=True,
+                ),
+                classes="section-title",
+                id="psi20-title",
+            )
+            yield Vertical(id="psi20-section")
         with Vertical(id="asset-detail"):
-            yield Static(back, id="detail-back")
+            yield Static(_back_text(), id="detail-back")
             yield Static(id="detail-body")
         yield Static(id="status-bar")
         yield Footer()
@@ -148,7 +187,11 @@ class DashboardScreen(Screen):
         watchlist = self._watchlist()
         if watchlist.error and not self._watchlist_error_shown:
             self._watchlist_error_shown = True
-            self.notify(f"Watchlist: {watchlist.error}", severity="error", timeout=5)
+            self.notify(
+                t("watchlist_prefix", error=watchlist.error),
+                severity="error",
+                timeout=5,
+            )
         self.set_interval(1.0, self._tick)
         self._refresh_task = asyncio.create_task(self._auto_refresh_loop())
 
@@ -175,14 +218,16 @@ class DashboardScreen(Screen):
         self._update_detail_view(width)
 
     async def _auto_refresh_loop(self) -> None:
-        """Fetch on startup (loads history) and refresh cards every 60s."""
+        """Delay startup, then fetch on startup and refresh with per-cycle jitter."""
+        await asyncio.sleep(_startup_refresh_delay())
         while True:
             logger.info("Auto-refresh cycle starting")
             await self._service.refresh_all()
             self._populate_assets()
+            self._next_refresh_delay = _cycle_refresh_delay()
             self._update_status()
             self._update_clock()
-            await asyncio.sleep(float(REFRESH_INTERVAL_SECONDS))
+            await asyncio.sleep(self._next_refresh_delay)
 
     def _tick(self) -> None:
         self._update_clock()
@@ -223,10 +268,19 @@ class DashboardScreen(Screen):
             self._pro_widths = pro_column_widths(self._pro_columns, self.size.width - 4)
 
         watchlist = self._watchlist()
-        sections = (
+        has_psi20 = bool(watchlist.psi20)
+        psi20_title = self.query_one("#psi20-title", Static)
+        psi20_section = self.query_one("#psi20-section", Vertical)
+        psi20_title.display = has_psi20
+        psi20_section.display = has_psi20
+        if not has_psi20:
+            await psi20_section.remove_children()
+        sections = [
             ("crypto-section", watchlist.crypto, True),
             ("stocks-section", watchlist.stocks, False),
-        )
+        ]
+        if has_psi20:
+            sections.append(("psi20-section", watchlist.psi20, False))
         for section_id, specs, is_crypto in sections:
             section = self.query_one(f"#{section_id}", Vertical)
             await section.remove_children()
@@ -328,7 +382,7 @@ class DashboardScreen(Screen):
         getter = getattr(self._service, "get_detail_data", None)
         if not callable(getter):
             self._detail_body.update(
-                Text("Sem dados disponíveis para este ativo.", style=COLOR_MUTED)
+                Text(t("no_detail_data"), style=COLOR_MUTED)
             )
             return
         data = getter(self.selected_key)
@@ -380,7 +434,7 @@ class DashboardScreen(Screen):
         ]
         self.notify(
             "\n".join(lines),
-            title=f"{len(alerts)} alerta(s)",
+            title=t("alerts_toast_title", count=len(alerts)),
             severity="warning",
             timeout=6,
         )
@@ -389,30 +443,61 @@ class DashboardScreen(Screen):
         """Titles reflect the active layout (no decorative icons in table mode)."""
         plain = self._layout == LAYOUT_PROFESSIONAL
         title = self.query_one("#app-title", Static)
+        app_title = t("app_title_upper")
         title.update(
             Text(
-                "CRYPTO & STOCKS TERMINAL" if plain else "◈ CRYPTO & STOCKS TERMINAL",
+                app_title if plain else f"◈ {app_title}",
                 style=f"bold {COLOR_ACCENT}",
             )
         )
         watchlist = self._watchlist()
         crypto_title = self.query_one("#crypto-title", Static)
         crypto_title.update(
-            _section_title("CRYPTOCURRENCIES", COLOR_ACCENT, len(watchlist.crypto), plain=plain)
+            _section_title(
+                t("section_crypto"), COLOR_ACCENT, len(watchlist.crypto), plain=plain
+            )
         )
         stocks_title = self.query_one("#stocks-title", Static)
         stocks_title.update(
-            _section_title("STOCKS · NASDAQ", COLOR_STOCKS, len(watchlist.stocks), plain=plain)
+            _section_title(
+                t("section_stocks"), COLOR_STOCKS, len(watchlist.stocks), plain=plain
+            )
         )
+        psi20_title = self.query_one("#psi20-title", Static)
+        psi20_title.update(
+            _section_title(
+                t("section_psi20"),
+                COLOR_PSI20,
+                len(watchlist.psi20),
+                plain=plain,
+            )
+        )
+
+    def _update_back_text(self) -> None:
+        try:
+            back = self.query_one("#detail-back", Static)
+        except Exception:  # noqa: BLE001 - unmounted lightweight tests
+            return
+        back.update(_back_text())
+
+    async def refresh_language(self) -> None:
+        """Re-render all visible labels after a runtime language change."""
+        self._update_mode_texts()
+        self._update_back_text()
+        await self._request_rebuild()
+        self._update_clock()
+        self._update_status()
+        if self._detail_open:
+            self._update_detail_view()
 
     def _update_clock(self) -> None:
         if self._clock is None:
             return
         clock = Text()
         if self._service.is_cycle_in_progress():
-            clock.append("◌ SYNCING", style=f"bold {COLOR_WARN}")
+            clock.append("◌ " + t("clock_syncing"), style=f"bold {COLOR_WARN}")
         else:
-            clock.append("● LIVE", style=f"bold {COLOR_UP}")
+            clock.append("● " + t("clock_live"), style=f"bold {COLOR_UP}")
         clock.append("  ")
         clock.append(datetime.now().strftime("%H:%M:%S"), style=f"bold {COLOR_TEXT}")
         self._clock.update(clock)
@@ -422,18 +507,21 @@ class DashboardScreen(Screen):
             return
         status = Text()
         if self._service.is_cycle_in_progress():
-            status.append("⟳ refreshing market data…", style=COLOR_WARN)
+            status.append(t("status_refreshing"), style=COLOR_WARN)
         else:
             last = self._service.last_cycle_end()
             if last is None:
-                status.append("idle — waiting for market data", style=COLOR_MUTED)
+                status.append(t("status_idle"), style=COLOR_MUTED)
             else:
                 elapsed = time.monotonic() - last
-                remaining = countdown_seconds(elapsed, REFRESH_INTERVAL_SECONDS)
-                status.append("⟳ next refresh in ", style=COLOR_MUTED)
+                remaining = countdown_seconds(elapsed, self._next_refresh_delay)
+                status.append(t("status_next_refresh"), style=COLOR_MUTED)
                 status.append(f"{remaining}s", style=f"bold {COLOR_TEXT}")
-                status.append("   ·   last update ", style=COLOR_MUTED)
-                status.append(f"{elapsed:.0f}s ago", style=f"bold {COLOR_TEXT}")
+                status.append(t("status_last_update"), style=COLOR_MUTED)
+                status.append(
+                    f"{elapsed:.0f}s" + t("status_ago_suffix"),
+                    style=f"bold {COLOR_TEXT}",
+                )
         self._status.update(status)
 
     async def action_refresh(self) -> None:
@@ -452,14 +540,16 @@ class DashboardScreen(Screen):
         if new_watchlist.error:
             logger.error("Watchlist reload rejected: %s", new_watchlist.error)
             self.notify(
-                f"Watchlist: {new_watchlist.error}", severity="error", timeout=5
+                t("watchlist_prefix", error=new_watchlist.error),
+                severity="error",
+                timeout=5,
             )
             return
         await self._service.set_watchlist(new_watchlist)
         self._update_mode_texts()
         await self._request_rebuild()
         self._update_status()
-        self.notify("Watchlist reloaded", timeout=2)
+        self.notify(t("watchlist_reloaded"), timeout=2)
 
     async def action_toggle_layout(self) -> None:
         """Cycle professional table -> compact cards -> icon cards."""
@@ -468,7 +558,7 @@ class DashboardScreen(Screen):
         self._update_mode_texts()
         await self._request_rebuild()
         self._update_status()
-        self.notify(LAYOUT_NOTIFICATIONS[self._layout], timeout=2)
+        self.notify(t(LAYOUT_NOTIFICATION_KEYS[self._layout]), timeout=2)
 
     def action_select_next(self) -> None:
         """Move selection to the next watchlist asset."""

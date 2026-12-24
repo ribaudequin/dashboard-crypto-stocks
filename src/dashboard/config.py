@@ -6,10 +6,13 @@ from pathlib import Path
 # --- Raw configuration ---
 APP_DIR_NAME = "dashboard-crypto-stocks"
 WATCHLIST_FILENAME = "watchlist.toml"
+SETTINGS_FILENAME = "settings.toml"
 HISTORY_DB_FILENAME = "history.db"
 
 # --- Refresh ---
 REFRESH_INTERVAL_SECONDS = 60
+INITIAL_REFRESH_DELAY_MAX_SECONDS = 30.0
+REFRESH_JITTER_SECONDS = 5.0
 
 # --- CoinGecko ---
 COINGECKO_BASE_URL = "https://api.coingecko.com/api/v3"
@@ -29,6 +32,13 @@ YAHOO_STOCK_SYMBOLS = [
     "IBM",
     "GOOGL",
 ]
+YAHOO_PSI20_SYMBOLS = [
+    "CTT.LS",
+    "GALP.LS",
+    "PHR.LS",
+    "RENE.LS",
+    "EDP.LS",
+]
 YAHOO_TIMEOUT_SECONDS = 10
 YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS = 1.0
 
@@ -47,6 +57,11 @@ ASSET_TICKERS = {
     "aapl": "AAPL",
     "ibm": "IBM",
     "googl": "GOOGL",
+    "ctt.ls": "CTT",
+    "galp.ls": "GALP",
+    "phr.ls": "PHR",
+    "rene.ls": "REN",
+    "edp.ls": "EDP",
 }
 
 ASSET_NAMES = {
@@ -63,6 +78,11 @@ ASSET_NAMES = {
     "aapl": "Apple",
     "ibm": "IBM",
     "googl": "Alphabet",
+    "ctt.ls": "CTT",
+    "galp.ls": "Galp",
+    "phr.ls": "Pharol",
+    "rene.ls": "REN",
+    "edp.ls": "EDP",
 }
 
 # --- HTTP / retry / circuit breaker ---
@@ -78,6 +98,13 @@ def default_watchlist_path() -> Path:
     config_home = os.environ.get("XDG_CONFIG_HOME")
     base_dir = Path(config_home) if config_home else Path.home() / ".config"
     return base_dir / APP_DIR_NAME / WATCHLIST_FILENAME
+
+
+def default_settings_path() -> Path:
+    """Path to user settings: $XDG_CONFIG_HOME/dashboard-crypto-stocks/settings.toml."""
+    config_home = os.environ.get("XDG_CONFIG_HOME")
+    base_dir = Path(config_home) if config_home else Path.home() / ".config"
+    return base_dir / APP_DIR_NAME / SETTINGS_FILENAME
 
 
 def default_history_path() -> Path:

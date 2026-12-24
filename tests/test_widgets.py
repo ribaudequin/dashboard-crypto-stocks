@@ -1,5 +1,6 @@
 """Tests for dashboard widgets (sparkline, formatting)."""
 
+from dashboard.watchlist import currency_symbol
 from dashboard.widgets import (
     render_sparkline,
     sparkline_style,
@@ -88,6 +89,19 @@ def test_format_price_none():
 def test_format_price_value():
     """Numeric price is formatted with $ and commas."""
     assert format_price(1234.5) == "$1,234.50"
+
+
+def test_format_price_with_euro_currency():
+    """Currency symbol can be overridden for Lisbon stocks."""
+    assert format_price(5.54, "€") == "€5.54"
+    assert format_price(None, "€") == "N/D"
+
+
+def test_currency_symbol_uses_euro_only_for_ls_symbols():
+    assert currency_symbol("CTT.LS") == "€"
+    assert currency_symbol("edp.ls") == "€"
+    assert currency_symbol("NVDA") == "$"
+    assert currency_symbol("bitcoin") == "$"
 
 
 def test_format_change_none():

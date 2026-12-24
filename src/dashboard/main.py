@@ -3,13 +3,22 @@
 import logging
 import os
 import tempfile
+from dataclasses import replace
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Optional
 
-from textual.app import App
-from textual.binding import Binding
+from textual.app import App, SystemCommand
+from textual.binding import Binding, BindingsMap
 
+from dashboard.i18n import (
+    LANGUAGE_EN,
+    LANGUAGE_PT_PT,
+    configure_language,
+    save_language,
+    set_language,
+    t,
+)
 from dashboard.screens import DashboardScreen
 from dashboard.service import DashboardService
 from dashboard.watchlist import load_watchlist
@@ -76,11 +85,119 @@ class DashboardApp(App):
         Binding("down", "select_next", "Next", show=False, priority=True),
         Binding("k", "select_previous", "Prev", show=False, priority=True),
         Binding("j", "select_next", "Next", show=False, priority=True),
+        Binding(
+            "ctrl+p",
+            "command_palette",
+            "palette",
+            show=False,
+            priority=True,
+        ),
     ]
 
+    _BINDING_LABEL_KEYS = {
+        "refresh": "footer_refresh",
+        "toggle_layout": "footer_layout",
+        "reload_watchlist": "footer_watchlist",
+        "quit": "footer_quit",
+        "toggle_detail": "footer_detail",
+        "close_detail": "footer_close",
+        "select_previous": "footer_prev",
+        "select_next": "footer_next",
+        "command_palette": "footer_palette",
+    }
+
     def __init__(self) -> None:
+        configure_language()
         super().__init__()
+        self.title = t("app_title")
+        self.sub_title = t("app_subtitle")
+        self._apply_bindings()
         self._service = DashboardService(watchlist=load_watchlist())
+
+    def _apply_bindings(self) -> None:
+        bindings = []
+        for binding in [*App.BINDINGS, *self.BINDINGS]:
+            key = self._BINDING_LABEL_KEYS.get(binding.action)
+            if key is not None:
+                binding = replace(binding, description=t(key))
+            bindings.append(binding)
+        self._bindings = BindingsMap(bindings)
+
+    def get_system_commands(self, screen):
+        """Localised command palette entries, including language selection."""
+        if not self.ansi_color:
+            yield SystemCommand(
+                t("cmd_theme_title"),
+                t("cmd_theme_help"),
+                self.action_change_theme,
+            )
+        yield SystemCommand(
+            t("cmd_lang_pt_title"),
+            t("cmd_lang_pt_help"),
+            self._select_portuguese,
+        )
+        yield SystemCommand(
+            t("cmd_lang_en_title"),
+            t("cmd_lang_en_help"),
+            self._select_english,
+        )
+        yield SystemCommand(
+            t("cmd_quit_title"),
+            t("cmd_quit_help"),
+            self.action_quit,
+        )
+        if screen.query("HelpPanel"):
+            yield SystemCommand(
+                t("cmd_hide_help_title"),
+                t("cmd_hide_help_help"),
+                self.action_hide_help_panel,
+            )
+        else:
+            yield SystemCommand(
+                t("cmd_show_help_title"),
+                t("cmd_show_help_help"),
+                self.action_show_help_panel,
+            )
+        if screen.maximized is not None:
+            yield SystemCommand(
+                t("cmd_minimize_title"),
+                t("cmd_minimize_help"),
+                screen.action_minimize,
+            )
+        elif screen.focused is not None and screen.focused.allow_maximize:
+            yield SystemCommand(
+                t("cmd_maximize_title"),
+                t("cmd_maximize_help"),
+                screen.action_maximize,
+            )
+        yield SystemCommand(
+            t("cmd_screenshot_title"),
+            t("cmd_screenshot_help"),
+            self.deliver_screenshot,
+        )
+
+    async def _select_portuguese(self) -> None:
+        await self.action_set_language(LANGUAGE_PT_PT)
+
+    async def _select_english(self) -> None:
+        await self.action_set_language(LANGUAGE_EN)
+
+    async def action_set_language(self, language: str) -> None:
+        """Switch language at runtime, save it and refresh the current screen."""
+        saved_language = set_language(language)
+        saved = save_language(saved_language)
+        self.title = t("app_title")
+        self.sub_title = t("app_subtitle")
+        self._apply_bindings()
+        screen = self.screen
+        if screen is not None:
+            refresher = getattr(screen, "refresh_language", None)
+            if callable(refresher):
+                await refresher()
+            screen.refresh_bindings()
+        self.notify(t("language_changed"), timeout=2)
+        if not saved:
+            self.notify(t("language_save_failed"), severity="warning", timeout=4)
 
     async def on_mount(self) -> None:
         await self._service.start()

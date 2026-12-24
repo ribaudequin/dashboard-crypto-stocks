@@ -16,16 +16,18 @@ from dashboard.config import (
     ASSET_NAMES,
     ASSET_TICKERS,
     COINGECKO_CRYPTO_IDS,
+    YAHOO_PSI20_SYMBOLS,
     YAHOO_STOCK_SYMBOLS,
     default_watchlist_path,
 )
+from dashboard.i18n import t
 
 logger = logging.getLogger(__name__)
 
 MAX_TICKER_LENGTH = 10
 MAX_NAME_LENGTH = 30
 _TICKER_RE = re.compile(r"^[A-Za-z0-9.^=-]{1,10}$")
-_TOP_LEVEL_FIELDS = {"crypto", "stock", "alerts"}
+_TOP_LEVEL_FIELDS = {"crypto", "stock", "psi20", "alerts"}
 _CRYPTO_FIELDS = {"id", "symbol", "name"}
 _STOCK_FIELDS = {"symbol", "name"}
 _ALERT_GLOBAL_FIELDS = {
@@ -89,27 +91,37 @@ class Watchlist:
     alerts: AlertRules = field(default_factory=AlertRules)
     source: str = "defaults"
     error: Optional[str] = None
+    psi20: tuple[AssetSpec, ...] = ()
 
     def all_specs(self) -> tuple[AssetSpec, ...]:
-        return self.crypto + self.stocks
+        return self.crypto + self.stocks + self.psi20
+
+
+def currency_symbol(key: str) -> str:
+    """Display currency: euros for Lisbon (.LS) symbols, dollars otherwise."""
+    return "€" if key.strip().upper().endswith(".LS") else "$"
 
 
 def _default_spec(kind: str, key: str) -> AssetSpec:
     lookup = key.lower()
-    if kind == "crypto":
-        ticker = ASSET_TICKERS.get(lookup, key.upper())[:MAX_TICKER_LENGTH]
-        name = ASSET_NAMES.get(lookup, ticker)
-    else:
-        ticker = key[:MAX_TICKER_LENGTH]
-        name = ASSET_NAMES.get(lookup, key)
+    ticker = ASSET_TICKERS.get(lookup, key.upper())[:MAX_TICKER_LENGTH]
+    fallback_name = ticker if kind == "crypto" else key
+    name = ASSET_NAMES.get(lookup, fallback_name)
     return AssetSpec(key=key, kind=kind, ticker=ticker, name=name)
 
 
 def default_watchlist() -> Watchlist:
-    """Built-in fallback: 4 crypto and 9 stocks with built-in display names."""
+    """Built-in fallback: 4 crypto, 9 US stocks and 5 PSI-20 stocks."""
     crypto = tuple(_default_spec("crypto", key.lower()) for key in COINGECKO_CRYPTO_IDS)
     stocks = tuple(_default_spec("stock", key.upper()) for key in YAHOO_STOCK_SYMBOLS)
-    return Watchlist(crypto=crypto, stocks=stocks, alerts=AlertRules(), source="defaults")
+    psi20 = tuple(_default_spec("stock", key.upper()) for key in YAHOO_PSI20_SYMBOLS)
+    return Watchlist(
+        crypto=crypto,
+        stocks=stocks,
+        psi20=psi20,
+        alerts=AlertRules(),
+        source="defaults",
+    )
 
 
 def _defaults_with_error(message: str) -> Watchlist:
@@ -117,6 +129,7 @@ def _defaults_with_error(message: str) -> Watchlist:
     return Watchlist(
         crypto=base.crypto,
         stocks=base.stocks,
+        psi20=base.psi20,
         alerts=base.alerts,
         source="defaults",
         error=message,
@@ -125,36 +138,43 @@ def _defaults_with_error(message: str) -> Watchlist:
 
 def _validate_key(value: Any, label: str, *, upper: bool) -> str:
     if not isinstance(value, str):
-        raise WatchlistError(f"{label} must be a string")
+        raise WatchlistError(t("wl_must_be_string", label=label))
     text = value.strip()
     if not text:
-        raise WatchlistError(f"{label} is required and cannot be empty")
+        raise WatchlistError(t("wl_required_non_empty", label=label))
     if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text):
-        raise WatchlistError(f"{label} contains invalid whitespace or control characters")
+        raise WatchlistError(t("wl_invalid_whitespace", label=label))
     return text.upper() if upper else text.lower()
 
 
 def _validate_ticker(value: Any, label: str) -> str:
     if not isinstance(value, str):
-        raise WatchlistError(f"{label} must be a string")
+        raise WatchlistError(t("wl_must_be_string", label=label))
     text = value.strip()
     if not _TICKER_RE.fullmatch(text):
         raise WatchlistError(
-            f"{label} must match {_TICKER_RE.pattern} (max {MAX_TICKER_LENGTH} characters)"
+            t(
+                "wl_ticker_format",
+                label=label,
+                pattern=_TICKER_RE.pattern,
+                max=MAX_TICKER_LENGTH,
+            )
         )
     return text
 
 
 def _validate_name(value: Any, label: str) -> str:
     if not isinstance(value, str):
-        raise WatchlistError(f"{label} must be a string")
+        raise WatchlistError(t("wl_must_be_string", label=label))
     text = value.strip()
     if not text:
-        raise WatchlistError(f"{label} cannot be empty")
+        raise WatchlistError(t("wl_cannot_be_empty", label=label))
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
-        raise WatchlistError(f"{label} cannot contain control characters or newlines")
+        raise WatchlistError(t("wl_no_control_chars", label=label))
     if len(text) > MAX_NAME_LENGTH:
-        raise WatchlistError(f"{label} cannot exceed {MAX_NAME_LENGTH} characters")
+        raise WatchlistError(
+            t("wl_max_chars", label=label, max=MAX_NAME_LENGTH)
+        )
     return text
 
 
@@ -167,29 +187,31 @@ def _validate_number(
     positive: bool = False,
 ) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise WatchlistError(f"{label} must be a number")
+        raise WatchlistError(t("wl_must_be_number", label=label))
     number = float(value)
     if not math.isfinite(number):
-        raise WatchlistError(f"{label} must be finite")
+        raise WatchlistError(t("wl_must_be_finite", label=label))
     if positive and number <= 0:
-        raise WatchlistError(f"{label} must be greater than zero")
+        raise WatchlistError(t("wl_positive", label=label))
     if minimum is not None and number < minimum:
-        raise WatchlistError(f"{label} must be at least {minimum:g}")
+        raise WatchlistError(t("wl_min", label=label, minimum=minimum))
     if maximum is not None and number > maximum:
-        raise WatchlistError(f"{label} must be at most {maximum:g}")
+        raise WatchlistError(t("wl_max", label=label, maximum=maximum))
     return number
 
 
 def _validate_bool(value: Any, label: str) -> bool:
     if not isinstance(value, bool):
-        raise WatchlistError(f"{label} must be true or false")
+        raise WatchlistError(t("wl_bool", label=label))
     return value
 
 
 def _check_fields(entry: dict, allowed: set[str], label: str) -> None:
     unknown = sorted(set(entry) - allowed)
     if unknown:
-        raise WatchlistError(f"{label} has unknown field(s): {', '.join(unknown)}")
+        raise WatchlistError(
+            t("wl_unknown_fields", label=label, fields=", ".join(unknown))
+        )
 
 
 def _parse_asset_section(
@@ -197,20 +219,20 @@ def _parse_asset_section(
 ) -> tuple[AssetSpec, ...]:
     raw_assets = data.get(table, [])
     if not isinstance(raw_assets, list):
-        raise WatchlistError(f"{table} must be an array of tables")
+        raise WatchlistError(t("wl_array_of_tables", table=table))
     specs: list[AssetSpec] = []
     for index, entry in enumerate(raw_assets):
         label = f"[[{table}]] #{index + 1}"
         if not isinstance(entry, dict):
-            raise WatchlistError(f"{label} must be a table")
+            raise WatchlistError(t("wl_must_be_table", label=label))
         _check_fields(entry, _CRYPTO_FIELDS if kind == "crypto" else _STOCK_FIELDS, label)
         required = "id" if kind == "crypto" else "symbol"
         if required not in entry:
-            raise WatchlistError(f"{label}.{required} is required")
+            raise WatchlistError(t("wl_required", label=label, required=required))
         key = _validate_key(entry[required], f"{label}.{required}", upper=(kind == "stock"))
         folded = key.lower()
         if folded in seen:
-            raise WatchlistError(f"duplicate asset key (case-insensitive): {key}")
+            raise WatchlistError(t("wl_duplicate_asset", key=key))
         seen.add(folded)
 
         lookup = key.lower()
@@ -221,8 +243,8 @@ def _parse_asset_section(
                 ticker = ASSET_TICKERS.get(lookup, key.upper())[:MAX_TICKER_LENGTH]
             default_name = ticker
         else:
-            ticker = key[:MAX_TICKER_LENGTH]
-            default_name = key
+            ticker = ASSET_TICKERS.get(lookup, key.upper())[:MAX_TICKER_LENGTH]
+            default_name = ticker
 
         if "name" in entry:
             name = _validate_name(entry["name"], f"{label}.name")
@@ -237,13 +259,13 @@ def _parse_alerts(data: dict, all_specs: tuple[AssetSpec, ...]) -> AlertRules:
         return AlertRules()
     raw = data["alerts"]
     if not isinstance(raw, dict):
-        raise WatchlistError("alerts must be a table")
+        raise WatchlistError(t("wl_alerts_table"))
     _check_fields(raw, _ALERT_FIELDS, "alerts")
 
     cooldown_raw = raw.get("cooldown_minutes", 15)
     cooldown = _validate_number(cooldown_raw, "alerts.cooldown_minutes", positive=True)
     if not cooldown.is_integer():
-        raise WatchlistError("alerts.cooldown_minutes must be a whole number")
+        raise WatchlistError(t("wl_cooldown_integer"))
     percent_change_abs = _validate_number(
         raw.get("percent_change_abs", 5.0), "alerts.percent_change_abs", minimum=0.0
     )
@@ -254,7 +276,7 @@ def _parse_alerts(data: dict, all_specs: tuple[AssetSpec, ...]) -> AlertRules:
         raw.get("rsi_low", 30), "alerts.rsi_low", minimum=0.0, maximum=100.0
     )
     if rsi_high <= rsi_low:
-        raise WatchlistError("alerts.rsi_high must be greater than alerts.rsi_low")
+        raise WatchlistError(t("wl_rsi_order"))
     baseline_age = _validate_number(
         raw.get("baseline_max_age_hours", 24),
         "alerts.baseline_max_age_hours",
@@ -263,25 +285,31 @@ def _parse_alerts(data: dict, all_specs: tuple[AssetSpec, ...]) -> AlertRules:
 
     raw_rules = raw.get("asset", [])
     if not isinstance(raw_rules, list):
-        raise WatchlistError("alerts.asset must be an array of tables")
+        raise WatchlistError(t("wl_alerts_asset_array"))
     by_key = {spec.key.lower(): spec.key for spec in all_specs}
     seen_rules: set[str] = set()
     rules: list[AssetAlertRule] = []
     for index, entry in enumerate(raw_rules):
         label = f"[[alerts.asset]] #{index + 1}"
         if not isinstance(entry, dict):
-            raise WatchlistError(f"{label} must be a table")
+            raise WatchlistError(t("wl_must_be_table", label=label))
         _check_fields(entry, _ALERT_ASSET_FIELDS, label)
         if "asset" not in entry:
-            raise WatchlistError(f"{label}.asset is required")
+            raise WatchlistError(
+                t("wl_required", label=label, required="asset")
+            )
         asset_raw = entry["asset"]
         if not isinstance(asset_raw, str) or not asset_raw.strip():
-            raise WatchlistError(f"{label}.asset must be a non-empty string")
+            raise WatchlistError(t("wl_asset_non_empty", label=label))
         canonical = by_key.get(asset_raw.strip().lower())
         if canonical is None:
-            raise WatchlistError(f"{label}.asset does not match any watchlist asset: {asset_raw}")
+            raise WatchlistError(
+                t("wl_unknown_alert_asset", label=label, asset=asset_raw)
+            )
         if canonical.lower() in seen_rules:
-            raise WatchlistError(f"duplicate alerts.asset rule for {canonical}")
+            raise WatchlistError(
+                t("wl_duplicate_alert_rule", asset=canonical)
+            )
         seen_rules.add(canonical.lower())
 
         above = (
@@ -295,7 +323,7 @@ def _parse_alerts(data: dict, all_specs: tuple[AssetSpec, ...]) -> AlertRules:
             else None
         )
         if above is not None and below is not None and below >= above:
-            raise WatchlistError(f"{label}.price_below must be less than price_above")
+            raise WatchlistError(t("wl_price_order", label=label))
         rules.append(AssetAlertRule(asset=canonical, price_above=above, price_below=below))
 
     return AlertRules(
@@ -320,10 +348,17 @@ def _parse_watchlist(data: dict) -> Watchlist:
     seen: set[str] = set()
     crypto = _parse_asset_section(data, "crypto", kind="crypto", seen=seen)
     stocks = _parse_asset_section(data, "stock", kind="stock", seen=seen)
-    if not crypto and not stocks:
-        raise WatchlistError("watchlist must contain at least one crypto or stock asset")
-    alerts = _parse_alerts(data, crypto + stocks)
-    return Watchlist(crypto=crypto, stocks=stocks, alerts=alerts, source="file")
+    psi20 = _parse_asset_section(data, "psi20", kind="stock", seen=seen)
+    if not crypto and not stocks and not psi20:
+        raise WatchlistError(t("wl_empty"))
+    alerts = _parse_alerts(data, crypto + stocks + psi20)
+    return Watchlist(
+        crypto=crypto,
+        stocks=stocks,
+        psi20=psi20,
+        alerts=alerts,
+        source="file",
+    )
 
 
 def load_watchlist(path: Optional[Path] = None) -> Watchlist:
@@ -341,13 +376,13 @@ def load_watchlist(path: Optional[Path] = None) -> Watchlist:
         content = config_path.read_text(encoding="utf-8")
         data = tomllib.loads(content)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        message = f"cannot read watchlist {config_path}: {exc}"
+        message = t("wl_read_error", path=config_path, error=exc)
         logger.error(message)
         return _defaults_with_error(message)
 
     try:
         return _parse_watchlist(data)
     except WatchlistError as exc:
-        message = f"invalid watchlist {config_path}: {exc}"
+        message = t("wl_invalid", path=config_path, error=exc)
         logger.error(message)
         return _defaults_with_error(message)

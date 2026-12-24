@@ -17,6 +17,16 @@ def test_every_asset_has_a_logo():
         assert any(ch.strip() for line in lines for ch in line.plain)
 
 
+def test_psi20_logos_are_pixel_art_not_fallback():
+    """The five PSI-20 stocks have dedicated 10x8 pixel-art logos."""
+    for key in ("ctt.ls", "galp.ls", "phr.ls", "rene.ls", "edp.ls"):
+        lines = logo_lines(key)
+        assert len(lines) == LOGO_LINES
+        assert all(len(line.plain) == LOGO_WIDTH for line in lines)
+        assert all("░" not in line.plain for line in lines)
+        assert any(any(ch in line.plain for ch in "▀▄█") for line in lines)
+
+
 def test_logo_key_is_case_insensitive():
     """Upper-case stock symbols resolve to the same logo."""
     assert [l.plain for l in logo_lines("AMD")] == [l.plain for l in logo_lines("amd")]
@@ -45,6 +55,21 @@ def test_build_card_text_contains_price_and_change():
     assert "BTC" in lines[0]
     assert "$50,000.00" in lines[1]
     assert "+2.00%" in lines[2]
+
+
+def test_build_card_text_uses_euro_for_psi20_stock():
+    quote = Quote(
+        symbol="CTT",
+        name="CTT",
+        price=5.54,
+        change_24h=0.1,
+        change_percent_24h=1.84,
+        updated_at=datetime.now(timezone.utc),
+        source="yfinance",
+    )
+    lines = build_card_text("ctt.ls", quote, [5.0, 5.2, 5.5]).plain.splitlines()
+    assert "€5.54" in lines[1]
+    assert "$5.54" not in lines[1]
 
 
 def test_build_card_text_without_quote():

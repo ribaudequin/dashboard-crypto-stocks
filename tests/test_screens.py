@@ -10,6 +10,7 @@ from textual.containers import Vertical
 from textual.widgets import Footer, Static
 
 from dashboard import main as main_module
+from dashboard import screens as screens_module
 from dashboard import service as service_module
 from dashboard.alerts import Alert
 from dashboard.analysis import compute_indicators
@@ -76,8 +77,8 @@ async def test_manual_refresh_resets_countdown():
     await screen.action_refresh()
 
     assert service.refresh_calls == 1
-    assert "next refresh in 60s" in screen._status.text
-    assert "last update 0s ago" in screen._status.text
+    assert "próxima atualização em 60s" in screen._status.text
+    assert "última atualização há 0s" in screen._status.text
 
 
 @pytest.mark.asyncio
@@ -94,7 +95,69 @@ async def test_overlapping_manual_refresh_keeps_cycle_state():
 
     assert service.refresh_calls == 1
     assert service.last == old_last
-    assert screen._status.text == "⟳ refreshing market data…"
+    assert screen._status.text == "⟳ a atualizar dados de mercado…"
+
+
+def test_refresh_delays_use_configured_ranges(monkeypatch):
+    """Startup delay is 0–30 s; per-cycle jitter is ±5 s around 60 s."""
+    calls = []
+    values = iter([0.0, 30.0, -5.0, 0.0, 5.0])
+
+    def fake_uniform(low, high):
+        calls.append((low, high))
+        return next(values)
+
+    monkeypatch.setattr(screens_module.random, "uniform", fake_uniform)
+    assert screens_module._startup_refresh_delay() == 0.0
+    assert screens_module._startup_refresh_delay() == 30.0
+    assert screens_module._cycle_refresh_delay() == 55.0
+    assert screens_module._cycle_refresh_delay() == 60.0
+    assert screens_module._cycle_refresh_delay() == 65.0
+    assert calls == [
+        (0.0, 30.0),
+        (0.0, 30.0),
+        (-5.0, 5.0),
+        (-5.0, 5.0),
+        (-5.0, 5.0),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_auto_refresh_loop_applies_startup_delay_and_cycle_jitter(monkeypatch):
+    """The loop sleeps the startup delay first and jittered waits between cycles."""
+    service = _FakeService()
+    screen = DashboardScreen(service=service)
+    screen._status = _FakeStatus()
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 3:
+            raise asyncio.CancelledError
+
+    values = iter([12.5, 5.0, -5.0])
+    monkeypatch.setattr(screens_module.random, "uniform", lambda low, high: next(values))
+    monkeypatch.setattr(screens_module.asyncio, "sleep", fake_sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        await screen._auto_refresh_loop()
+
+    assert sleeps == [12.5, 65.0, 55.0]
+    assert service.refresh_calls == 2
+    assert screen._next_refresh_delay == 55.0
+
+
+def test_status_countdown_uses_next_refresh_delay():
+    """Countdown reflects the actual jittered delay chosen for the next cycle."""
+    service = _FakeService()
+    service.last = time.monotonic()
+    screen = DashboardScreen(service=service)
+    screen._status = _FakeStatus()
+    screen._next_refresh_delay = 55.0
+
+    screen._update_status()
+
+    assert "próxima atualização em 55s" in screen._status.text
 
 
 @pytest.mark.asyncio
@@ -139,7 +202,7 @@ async def test_headless_rapid_toggles_and_resize_keep_final_layout():
 
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        assert len(screen._cards) == 13
+        assert len(screen._cards) == 18
 
         await asyncio.gather(
             screen.action_toggle_layout(),
@@ -147,7 +210,7 @@ async def test_headless_rapid_toggles_and_resize_keep_final_layout():
             pilot.resize_terminal(96, 30),
         )
         await pilot.pause()
-        assert len(screen._cards) == 13
+        assert len(screen._cards) == 18
 
         await screen.action_toggle_layout()
         await pilot.resize_terminal(80, 24)
@@ -156,7 +219,7 @@ async def test_headless_rapid_toggles_and_resize_keep_final_layout():
         await pilot.pause()
 
         assert screen._layout == "professional"
-        assert len(screen._cards) == 13
+        assert len(screen._cards) == 18
         assert not screen._rebuild_lock.locked()
 
 
@@ -276,7 +339,7 @@ name = "AMD Custom"
 
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        assert len(screen._cards) == 13
+        assert len(screen._cards) == 18
 
         await screen.action_reload_watchlist()
         await pilot.pause()
@@ -285,6 +348,8 @@ name = "AMD Custom"
         assert screen._cards["bitcoin"].spec.ticker == "BTX"
         assert screen._cards["bitcoin"].spec.name == "Bitcoin Custom"
         assert screen._cards["AMD"].spec.name == "AMD Custom"
+        assert screen.query_one("#psi20-title", Static).display is False
+        assert screen.query_one("#psi20-section", Vertical).display is False
 
         path.write_text("[[crypto]\nnot toml", encoding="utf-8")
         previous = service.watchlist
@@ -293,6 +358,18 @@ name = "AMD Custom"
         assert service.watchlist is previous
         assert len(service.set_calls) == 1
         assert len(screen._cards) == 2
+
+        path.write_text('[[psi20]]\nsymbol = "EDP.LS"', encoding="utf-8")
+        await screen.action_reload_watchlist()
+        await pilot.pause()
+        assert len(service.set_calls) == 2
+        assert list(screen._cards) == ["EDP.LS"]
+        assert screen.query_one("#psi20-title", Static).display is True
+        assert screen.query_one("#psi20-section", Vertical).display is True
+        title = screen.query_one("#psi20-title", Static).renderable.plain
+        assert "PSI-20 · LISBOA" in title and "1 ativo" in title
+
+        path.write_text("[[crypto]\nnot toml", encoding="utf-8")
 
     invalid_watchlist = load_watchlist(path)
     assert invalid_watchlist.error
@@ -306,13 +383,14 @@ name = "AMD Custom"
         await pilot.pause()
         assert invalid_screen._watchlist_error_shown is True
         assert len(notices) == 1
-        assert "Watchlist:" in notices[0][0]
-        assert len(invalid_screen._cards) == 13
+        assert "Lista:" in notices[0][0]
+        assert len(invalid_screen._cards) == 18
 
 
 @pytest.mark.asyncio
 async def test_headless_restart_loads_db_bars_before_api(monkeypatch, tmp_path):
     """A restarted app mounts from stored bars while the first API cycle is pending."""
+    monkeypatch.setattr(screens_module, "_startup_refresh_delay", lambda: 0.0)
     store = HistoryStore(tmp_path / "history.db")
     store.open()
     now_ts = int(time.time())
@@ -467,7 +545,7 @@ async def test_alert_highlight_in_all_layouts_and_widths():
             for width in (80, 104, 117, 136, 160):
                 await pilot.resize_terminal(width, 30)
                 await pilot.pause()
-                assert len(screen._cards) == 13
+                assert len(screen._cards) == 18
                 assert screen._cards["bitcoin"].has_class("alert")
                 assert not screen._cards["ethereum"].has_class("alert")
             await screen.action_toggle_layout()
@@ -480,6 +558,7 @@ async def test_service_cycle_notifies_once_and_ui_actions_do_not_reevaluate(
     monkeypatch,
 ):
     """One service cycle = one evaluation; toggle/resize/rebuild add no alerts."""
+    monkeypatch.setattr(screens_module, "_startup_refresh_delay", lambda: 0.0)
     notifier_calls = []
 
     async def notifier(title, body):
@@ -533,7 +612,7 @@ async def test_service_cycle_notifies_once_and_ui_actions_do_not_reevaluate(
         await screen.action_refresh()
         await pilot.pause()
         assert service.last_alert_cycle_id == 2
-        assert notifier_calls == [("Dashboard: 1 alerta(s)", "BTC: +10.00% em 24h")]
+        assert notifier_calls == [("Painel: 1 alerta(s)", "BTC: +10.00% em 24h")]
         assert screen._cards["bitcoin"].has_class("alert")
 
         await screen.action_toggle_layout()
@@ -726,6 +805,26 @@ async def test_single_click_on_row_or_card_opens_and_back_closes():
         await pilot.click("#detail-back")
         await pilot.pause()
         assert not screen.has_class("detail-open")
+
+
+@pytest.mark.asyncio
+async def test_headless_psi20_section_renders_below_us_stocks():
+    """Built-in defaults show a separate PSI-20 section with the 5 Lisbon stocks."""
+    service = _FakeService()
+    screen = DashboardScreen(service=service)
+    app = _HeadlessApp(screen)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        title = screen.query_one("#psi20-title", Static)
+        assert "PSI-20 · LISBOA" in title.renderable.plain
+        assert "5 ativos" in title.renderable.plain
+        psi20_keys = ["CTT.LS", "GALP.LS", "PHR.LS", "RENE.LS", "EDP.LS"]
+        assert [spec.key for spec in default_watchlist().psi20] == psi20_keys
+        for key in psi20_keys:
+            assert key in screen._cards
+        assert screen._cards["CTT.LS"].spec.ticker == "CTT"
+        assert screen._cards["GALP.LS"].spec.name == "Galp"
 
 
 @pytest.mark.asyncio

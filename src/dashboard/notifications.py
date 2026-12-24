@@ -6,6 +6,7 @@ import shutil
 from typing import Optional, Sequence
 
 from dashboard.alerts import Alert
+from dashboard.i18n import t
 
 NOTIFY_TIMEOUT_SECONDS = 3.0
 SUMMARY_MAX_LINES = 5
@@ -15,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 def format_summary(alerts: Sequence[Alert]) -> tuple[str, str]:
     """Return (title, body) for one cycle's alerts; body has up to 5 lines."""
-    title = f"Dashboard: {len(alerts)} alerta(s)"
+    title = t("notify_title", count=len(alerts))
     body = "\n".join(
         alert.message for alert in alerts[:SUMMARY_MAX_LINES]
     )
