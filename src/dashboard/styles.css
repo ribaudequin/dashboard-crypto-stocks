@@ -242,13 +242,37 @@ WatchlistEditorScreen {
     color: #ff6b6b;
 }
 
-#editor-buttons {
+#editor-banner {
+    display: none;
+    height: auto;
+    max-height: 5;
+    color: #ffd166;
+}
+
+#editor-confirm {
+    display: none;
+    height: auto;
+    max-height: 4;
+}
+
+#editor-confirm-text {
+    height: auto;
+    max-height: 2;
+    color: #ffd166;
+}
+
+#editor-confirm-buttons {
     height: 3;
 }
 
+#editor-confirm-buttons Button,
 #editor-buttons Button {
     height: 3;
-    min-width: 10;
+    min-width: 8;
     padding: 0 1;
     margin: 0 1 0 0;
+}
+
+#editor-buttons {
+    height: 3;
 }

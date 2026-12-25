@@ -10,6 +10,7 @@ from typing import Optional
 
 from textual.app import App, SystemCommand
 from textual.binding import Binding, BindingsMap
+from textual.widgets import Input, Select
 
 from dashboard.i18n import (
     LANGUAGE_EN,
@@ -78,6 +79,7 @@ class DashboardApp(App):
         Binding("r", "refresh", "Refresh", show=True),
         Binding("c", "toggle_layout", "Layout", show=True),
         Binding("w", "reload_watchlist", "Watchlist", show=True),
+        Binding("a", "open_watchlist_editor", "Editor", show=True),
         Binding("/", "open_filter", "Filter", show=True),
         Binding("s", "cycle_sort", "Sort", show=True),
         Binding("q", "quit", "Quit", show=True),
@@ -101,6 +103,7 @@ class DashboardApp(App):
         "refresh": "footer_refresh",
         "toggle_layout": "footer_layout",
         "reload_watchlist": "footer_watchlist",
+        "open_watchlist_editor": "footer_editor",
         "open_filter": "footer_filter",
         "cycle_sort": "footer_sort",
         "quit": "footer_quit",
@@ -207,11 +210,14 @@ class DashboardApp(App):
         self.action_open_watchlist_editor("remove")
 
     def action_open_watchlist_editor(self, action: str = "edit") -> None:
-        """Open the watchlist editor modal from the command palette."""
+        """Open the watchlist editor modal from the command palette or 'a'."""
         screen = self.screen
         opener = getattr(screen, "open_watchlist_editor", None)
-        if callable(opener):
-            opener(action)
+        if not callable(opener):
+            return
+        if isinstance(getattr(screen, "focused", None), (Input, Select)):
+            return
+        opener(action)
 
     async def _select_portuguese(self) -> None:
         await self.action_set_language(LANGUAGE_PT_PT)

@@ -1,7 +1,11 @@
 """Tests for the TUI watchlist editor, TOML writer and save flow (plan Phase 8)."""
 
+import os
+from dataclasses import replace
+
 import pytest
 from textual.app import App
+from textual.binding import Binding
 from textual.widgets import Button, Input, Select, Static
 
 from dashboard import i18n
@@ -11,11 +15,13 @@ from dashboard.watchlist import (
     AlertRules,
     AssetAlertRule,
     AssetSpec,
+    LoadStatus,
     Watchlist,
     WatchlistError,
     add_asset,
     default_watchlist,
     edit_asset,
+    load_status,
     load_watchlist,
     remove_asset,
     save_watchlist,
@@ -382,7 +388,8 @@ async def test_headless_modal_add_edit_remove_and_escape_pt_labels(tmp_path):
     app = _EditorApp(modal)
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.pause()
-        assert await modal.submit_remove() is True
+        modal.request_remove()
+        assert await modal.confirm_remove() is True
         await pilot.pause()
         assert len(saved) == 1
     final = load_watchlist(path)
@@ -461,7 +468,8 @@ async def test_headless_modal_invalid_input_shows_error_and_keeps_file(tmp_path)
     app2 = _EditorApp(modal2)
     async with app2.run_test(size=(80, 24)) as pilot:
         await pilot.pause()
-        assert await modal2.submit_remove() is False
+        modal2.request_remove()
+        assert await modal2.confirm_remove() is False
         await pilot.pause()
         assert single_path.read_text(encoding="utf-8") == original_single
         assert _plain(modal2.query_one("#editor-error", Static))
@@ -585,3 +593,326 @@ def test_main_command_palette_has_watchlist_editor_commands():
     assert "Adicionar ativo" in commands
     assert "Editar ativo" in commands
     assert "Remover ativo" in commands
+
+
+def test_load_status_classifies_file_absence_validity_and_error(tmp_path):
+    assert load_status(default_watchlist()) is LoadStatus.ABSENT
+    valid_path = tmp_path / "valid.toml"
+    save_watchlist(_custom_watchlist(), valid_path)
+    assert load_status(load_watchlist(valid_path)) is LoadStatus.OK
+    invalid_path = tmp_path / "invalid.toml"
+    invalid_path.write_text("[[crypto]]\nid = \n", encoding="utf-8")
+    assert load_status(load_watchlist(invalid_path)) is LoadStatus.INVALID
+    assert load_status(replace(default_watchlist(), error="bad")) is LoadStatus.INVALID
+
+
+def test_save_refuses_error_watchlist_roundtrip_mismatch_and_invalid_target(tmp_path):
+    path = tmp_path / "watchlist.toml"
+    save_watchlist(_custom_watchlist(), path)
+    original = path.read_text(encoding="utf-8")
+    backup = path.with_name("watchlist.toml.bak")
+
+    with pytest.raises(WatchlistError):
+        save_watchlist(replace(_custom_watchlist(), error="load failed"), path)
+    assert path.read_text(encoding="utf-8") == original
+    assert not backup.exists()
+
+    mismatch = Watchlist(
+        crypto=(),
+        stocks=(AssetSpec("AMD", "stock", "CUSTOM", "AMD"),),
+        alerts=AlertRules(),
+        source="file",
+    )
+    with pytest.raises(WatchlistError):
+        save_watchlist(mismatch, path)
+    assert path.read_text(encoding="utf-8") == original
+    assert not backup.exists()
+
+    invalid_path = tmp_path / "broken.toml"
+    invalid_path.write_text("not toml [[", encoding="utf-8")
+    broken_text = invalid_path.read_text(encoding="utf-8")
+    with pytest.raises(WatchlistError):
+        save_watchlist(_custom_watchlist(), invalid_path)
+    assert invalid_path.read_text(encoding="utf-8") == broken_text
+    assert not invalid_path.with_name("broken.toml.bak").exists()
+
+
+def test_first_save_noop_and_bak_only_after_real_change(tmp_path):
+    path = tmp_path / "watchlist.toml"
+    save_watchlist(_custom_watchlist(), path)
+    backup = path.with_name("watchlist.toml.bak")
+    assert not backup.exists()
+
+    original_bytes = path.read_bytes()
+    save_watchlist(load_watchlist(path), path)
+    assert path.read_bytes() == original_bytes
+    assert not backup.exists()
+
+    changed = add_asset(load_watchlist(path), "crypto", "cardano", "ADA", "Cardano")
+    save_watchlist(changed, path)
+    assert backup.exists()
+    assert backup.read_bytes() == original_bytes
+
+
+def test_save_write_failure_leaves_old_file_and_removes_temp(tmp_path, monkeypatch):
+    path = tmp_path / "watchlist.toml"
+    save_watchlist(_custom_watchlist(), path)
+    original = path.read_bytes()
+
+    def fail_replace(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("dashboard.watchlist.os.replace", fail_replace)
+    changed = add_asset(load_watchlist(path), "crypto", "cardano", "ADA", "Cardano")
+    with pytest.raises(OSError):
+        save_watchlist(changed, path)
+    assert path.read_bytes() == original
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.asyncio
+async def test_headless_read_only_on_invalid_file_and_reload_recovers(tmp_path):
+    path = tmp_path / "watchlist.toml"
+    path.write_text("# invalid\n[[crypto]]\nid = \n", encoding="utf-8")
+    invalid = load_watchlist(path)
+    assert invalid.error is not None
+    saved = []
+
+    async def on_saved(watchlist, backup):
+        saved.append((watchlist, backup))
+
+    modal = WatchlistEditorScreen(invalid, on_saved, path=path, action="edit")
+    app = _EditorApp(modal)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        banner = _plain(modal.query_one("#editor-banner", Static))
+        assert "Editor em modo de leitura" in banner
+        assert "Recarregar" in banner
+        assert "Editor em modo de leitura" in modal.query_one("#editor-banner").renderable.plain
+        for widget_id in ("editor-add", "editor-update", "editor-remove"):
+            assert modal.query_one(f"#{widget_id}", Button).disabled is True
+        for selector in (
+            "#editor-existing",
+            "#editor-kind",
+            "#editor-key",
+            "#editor-ticker",
+            "#editor-name",
+        ):
+            assert modal.query_one(selector).disabled is True
+        assert await modal.submit_add() is False
+        assert await modal.submit_update() is False
+        modal.request_remove()
+        assert await modal.confirm_remove() is False
+        assert path.read_text(encoding="utf-8").startswith("# invalid")
+        with pytest.raises(WatchlistError):
+            save_watchlist(_custom_watchlist(), path)
+        assert path.read_text(encoding="utf-8").startswith("# invalid")
+        assert saved == []
+
+        path.write_text(serialize_watchlist(_custom_watchlist()), encoding="utf-8")
+        await pilot.press("f5")
+        await pilot.pause()
+        assert modal.query_one("#editor-banner", Static).display is False
+        assert modal.query_one("#editor-add", Button).disabled is False
+        assert modal.query_one("#editor-key", Input).value == "bitcoin"
+        modal.query_one("#editor-name", Input).value = "Bitcoin Reloaded"
+        assert await modal.submit_update() is True
+        await pilot.pause()
+    assert len(saved) == 1
+    reloaded = load_watchlist(path)
+    assert reloaded.error is None
+    assert reloaded.crypto[0].name == "Bitcoin Reloaded"
+
+
+@pytest.mark.asyncio
+async def test_headless_read_only_banner_english_at_80_cols(tmp_path):
+    path = tmp_path / "watchlist.toml"
+    path.write_text("[[crypto]]\nid = \n", encoding="utf-8")
+    invalid = load_watchlist(path)
+    i18n.set_language(i18n.LANGUAGE_EN)
+    try:
+        modal = WatchlistEditorScreen(
+            invalid, lambda w, b: None, path=path, action="edit"
+        )
+        app = _EditorApp(modal)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            banner = _plain(modal.query_one("#editor-banner", Static))
+            assert "Editor in read-only mode" in banner
+            assert "Reload (F5)" in banner
+            container = modal.query_one("#editor-container")
+            assert container.size.width <= 80
+            assert container.size.height <= 22
+    finally:
+        i18n.set_language(i18n.LANGUAGE_PT_PT)
+
+
+@pytest.mark.asyncio
+async def test_headless_unwritable_target_shows_error_and_keeps_file(tmp_path):
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    path = tmp_path / "watchlist.toml"
+    save_watchlist(_custom_watchlist(), path)
+    original = path.read_bytes()
+    saved = []
+
+    async def on_saved(watchlist, backup):
+        saved.append((watchlist, backup))
+
+    loaded = load_watchlist(path)
+    modal = WatchlistEditorScreen(loaded, on_saved, path=path, action="add")
+    app = _EditorApp(modal)
+    tmp_path.chmod(0o500)
+    try:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            modal.query_one("#editor-key", Input).value = "cardano"
+            assert await modal.submit_add() is False
+            await pilot.pause()
+            error = _plain(modal.query_one("#editor-error", Static))
+            assert "não foi possível guardar" in error
+            assert path.read_bytes() == original
+            assert saved == []
+    finally:
+        tmp_path.chmod(0o755)
+
+
+@pytest.mark.asyncio
+async def test_headless_remove_requires_confirmation_and_escape_only_cancels_confirm(tmp_path):
+    path = tmp_path / "watchlist.toml"
+    save_watchlist(_custom_watchlist(), path)
+    original = path.read_text(encoding="utf-8")
+    loaded = load_watchlist(path)
+    saved = []
+
+    async def on_saved(watchlist, backup):
+        saved.append((watchlist, backup))
+
+    modal = WatchlistEditorScreen(
+        loaded, on_saved, path=path, action="remove", selected_key="AMD"
+    )
+    app = _EditorApp(modal)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        await pilot.click("#editor-remove")
+        await pilot.pause()
+        assert modal._pending_remove is not None
+        assert modal.query_one("#editor-confirm").display is True
+        assert "AMD" in _plain(modal.query_one("#editor-confirm-text", Static))
+        assert path.read_text(encoding="utf-8") == original
+        assert app.focused is modal.query_one("#confirm-cancel")
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert modal._pending_remove is None
+        assert modal.is_active
+        assert path.read_text(encoding="utf-8") == original
+        assert saved == []
+
+        await pilot.click("#editor-remove")
+        await pilot.pause()
+        await pilot.click("#confirm-remove")
+        await pilot.pause()
+        await pilot.pause()
+        assert len(saved) == 1
+        final = load_watchlist(path)
+        assert final.error is None
+        assert "AMD" not in [spec.key for spec in final.all_specs()]
+
+
+@pytest.mark.asyncio
+async def test_headless_remove_cancel_button_keeps_file(tmp_path):
+    path = tmp_path / "watchlist.toml"
+    save_watchlist(_custom_watchlist(), path)
+    original = path.read_text(encoding="utf-8")
+    saved = []
+
+    modal = WatchlistEditorScreen(
+        load_watchlist(path),
+        lambda w, b: saved.append((w, b)),
+        path=path,
+        action="remove",
+        selected_key="bitcoin",
+    )
+    app = _EditorApp(modal)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        assert await modal.confirm_remove() is False
+        assert modal.is_active
+        await pilot.click("#editor-remove")
+        await pilot.pause()
+        await pilot.click("#confirm-cancel")
+        await pilot.pause()
+        assert modal._pending_remove is None
+        assert modal.query_one("#editor-confirm").display is False
+        assert modal.is_active
+        assert path.read_text(encoding="utf-8") == original
+        assert saved == []
+
+
+def test_editor_shortcut_and_binding_registry():
+    app_keys = [binding.key for binding in main_module.DashboardApp.BINDINGS]
+    assert len(app_keys) == len(set(app_keys))
+    editor_bindings = WatchlistEditorScreen.BINDINGS
+    editor_keys = [binding.key for binding in editor_bindings]
+    assert len(editor_keys) == len(set(editor_keys))
+    assert all(not binding.priority for binding in editor_bindings)
+    shortcut = next(
+        binding for binding in main_module.DashboardApp.BINDINGS if binding.key == "a"
+    )
+    assert shortcut.action == "open_watchlist_editor"
+    assert shortcut.show is True
+    assert i18n.t("footer_editor") == "Editor"
+    i18n.set_language(i18n.LANGUAGE_EN)
+    try:
+        assert i18n.t("footer_editor") == "Editor"
+        assert i18n.t("wl_editor_read_only_title") == "Editor in read-only mode"
+        assert i18n.t("wl_confirm_remove_cancel") == "Cancel"
+        assert "Reload (F5)" in i18n.t("wl_editor_reload")
+        assert "invalid watchlist.toml" in i18n.t(
+            "wl_invalid_file_refused", error="bad"
+        )
+    finally:
+        i18n.set_language(i18n.LANGUAGE_PT_PT)
+
+
+class _ShortcutApp(App):
+    BINDINGS = [Binding("a", "open_watchlist_editor", "Editor")]
+
+    def __init__(self, screen):
+        super().__init__()
+        self._screen = screen
+
+    def on_mount(self):
+        self.push_screen(self._screen)
+
+    def action_open_watchlist_editor(self):
+        self.screen.open_watchlist_editor("edit")
+
+
+@pytest.mark.asyncio
+async def test_headless_editor_key_opens_modal_and_filter_input_blocks_it(tmp_path):
+    path = tmp_path / "watchlist.toml"
+    save_watchlist(_custom_watchlist(), path)
+    service = _EditorService(load_watchlist(path))
+    screen = DashboardScreen(service=service, watchlist_path=path)
+    screen.notify = lambda *args, **kwargs: None
+    app = _ShortcutApp(screen)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        await screen.action_open_filter()
+        await pilot.pause()
+        filter_input = screen.query_one("#filter-input", Input)
+        assert app.focused is filter_input
+        await pilot.press("a")
+        await pilot.pause()
+        assert app.screen is screen
+        assert filter_input.value == "a"
+        assert not isinstance(app.screen, WatchlistEditorScreen)
+        filter_input.value = ""
+        filter_input.blur()
+        await pilot.pause()
+        await pilot.press("a")
+        await pilot.pause()
+        assert isinstance(app.screen, WatchlistEditorScreen)
+        assert app.screen._read_only is False

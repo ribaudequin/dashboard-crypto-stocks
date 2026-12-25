@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
 
@@ -98,6 +99,23 @@ class Watchlist:
 
     def all_specs(self) -> tuple[AssetSpec, ...]:
         return self.crypto + self.stocks + self.psi20
+
+
+class LoadStatus(str, Enum):
+    """How the active watchlist was obtained from disk."""
+
+    OK = "ok"
+    ABSENT = "absent"
+    INVALID = "invalid"
+
+
+def load_status(watchlist: Watchlist) -> LoadStatus:
+    """Classify a loaded watchlist; INVALID forbids any save over the file."""
+    if watchlist.error is not None:
+        return LoadStatus.INVALID
+    if watchlist.source == "file":
+        return LoadStatus.OK
+    return LoadStatus.ABSENT
 
 
 def currency_symbol(key: str) -> str:
@@ -430,18 +448,60 @@ def serialize_watchlist(watchlist: Watchlist) -> str:
     return "\n".join(lines)
 
 
+def _same_watchlist_model(left: Watchlist, right: Watchlist) -> bool:
+    """Compare the persisted model, ignoring source and error metadata."""
+    return (
+        left.crypto == right.crypto
+        and left.stocks == right.stocks
+        and left.psi20 == right.psi20
+        and left.alerts == right.alerts
+    )
+
+
+def _parse_file_text(text: str, error_key: str) -> Watchlist:
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise WatchlistError(t(error_key, error=exc)) from exc
+    try:
+        return _parse_watchlist(data)
+    except WatchlistError as exc:
+        raise WatchlistError(t(error_key, error=exc)) from exc
+
+
 def save_watchlist(
     watchlist: Watchlist, path: Optional[Path] = None
 ) -> Watchlist:
     """Validate, back up the previous file and atomically replace the TOML file.
 
-    The new content is written to a temp file in the same directory and parsed
-    back with `_parse_watchlist` before `os.replace`. If the target exists, its
-    previous contents are copied to `<name>.bak` before replacing it. Returns
-    the parsed watchlist.
+    Refuses to write over an invalid existing file or a watchlist loaded with
+    an error. The serialized content is parsed back and compared to the
+    candidate model before `os.replace`. If the target exists, its previous
+    contents are copied to `<name>.bak` before replacing it; a no-op save
+    leaves both files untouched.
     """
     config_path = Path(path) if path is not None else default_watchlist_path()
+    if watchlist.error is not None:
+        raise WatchlistError(
+            t("wl_invalid_file_refused", error=watchlist.error)
+        )
+    if config_path.exists():
+        try:
+            existing_text = config_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise WatchlistError(
+                t("wl_invalid_file_refused", error=exc)
+            ) from exc
+        _parse_file_text(existing_text, "wl_invalid_file_refused")
+
     content = serialize_watchlist(watchlist)
+    parsed = _parse_watchlist(tomllib.loads(content))
+    if not _same_watchlist_model(watchlist, parsed):
+        raise WatchlistError(t("wl_roundtrip_mismatch"))
+
+    if config_path.exists() and config_path.read_bytes() == content.encode("utf-8"):
+        return parsed
+
     config_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Optional[Path] = None
     try:
@@ -458,12 +518,6 @@ def save_watchlist(
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        try:
-            parsed = _parse_watchlist(
-                tomllib.loads(tmp_path.read_text(encoding="utf-8"))
-            )
-        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-            raise WatchlistError(t("wl_write_validation_error", error=exc)) from exc
         if config_path.exists():
             backup = config_path.with_name(config_path.name + ".bak")
             backup.write_bytes(config_path.read_bytes())

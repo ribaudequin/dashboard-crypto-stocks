@@ -71,6 +71,7 @@ python -m dashboard
 | `r` | Manual refresh |
 | `c` | Cycle layout (professional table / compact / icon cards) |
 | `w` | Reload watchlist from TOML |
+| `a` | Open the watchlist editor (edit/add/remove assets) |
 | `Ctrl+P` | Open the command palette, including the watchlist editor (add/edit/remove asset) and language selector |
 | `q` or `Ctrl+C` | Quit |
 
@@ -100,9 +101,11 @@ The watchlist lives at `$XDG_CONFIG_HOME/dashboard-crypto-stocks/watchlist.toml`
 
 ### Watchlist editor in the TUI
 
-Open the command palette (`Ctrl+P`) and choose `Add asset`, `Edit asset` or `Remove asset` (Portuguese: `Adicionar ativo`, `Editar ativo`, `Remover ativo`) to edit the watchlist without leaving the dashboard. The modal uses the same validation rules as `watchlist.toml`: crypto/stock/PSI-20 kind selection, unique keys case-insensitively across sections, key/ticker format and name/ticker limits; invalid input shows an error in the modal and leaves the file unchanged. Editing can rename or move an asset; its per-asset alert rule follows the new key. Removing an asset also removes its `[[alerts.asset]]` rule, while global `[alerts]` settings and rules for other assets are kept. Removing the last asset is rejected and the file stays unchanged.
+Press `a` or open the command palette (`Ctrl+P`) and choose `Add asset`, `Edit asset` or `Remove asset` (Portuguese: `Adicionar ativo`, `Editar ativo`, `Remover ativo`) to edit the watchlist without leaving the dashboard. The modal uses the same validation rules as `watchlist.toml`: crypto/stock/PSI-20 kind selection, unique keys case-insensitively across sections, key/ticker format and name/ticker limits; invalid input shows an error in the modal and leaves the file unchanged. Editing can rename or move an asset; its per-asset alert rule follows the new key. Removing an asset asks for confirmation first (Cancel is focused by default; `Esc` cancels only the confirmation and keeps the editor open), then also removes its `[[alerts.asset]]` rule, while global `[alerts]` settings and rules for other assets are kept. Removing the last asset is rejected and the file stays unchanged.
 
-On save, the watchlist is validated and written atomically: the new TOML is written to a temporary file in the same directory, parsed back with the watchlist parser, and replaces `watchlist.toml` with `os.replace`. Before replacing an existing file, its previous contents are copied to `watchlist.toml.bak` next to it. A first save from the built-in defaults creates the file (and its directory if needed) without a `.bak` copy. Saving rewrites the file from the configuration model, so comments and manual layout are not kept; the editor and save notice say this. After a successful save the service reloads the watchlist in place and the dashboard refreshes, keeping the active filter and sort.
+If `watchlist.toml` exists but is invalid, the editor opens in read-only mode: Add/Save/Remove and the fields are disabled, and the modal shows the parser error. Fix the file externally (or press `w` on the dashboard) and press `Recarregar (F5)` / `Reload (F5)` to re-read it; the editor becomes editable again only when the file is valid. Saving over an invalid file is refused at the save layer as well, and the file stays unchanged.
+
+On save, the watchlist is validated and written atomically: the serialized TOML is parsed back with the watchlist parser and compared to the candidate model before writing; a parse error or mismatch aborts with an error and leaves the file unchanged. The new TOML is written to a temporary file in the same directory and replaces `watchlist.toml` with `os.replace`. Before replacing an existing file after a real change, its previous contents are copied to `watchlist.toml.bak` next to it; a byte-identical no-op save skips the replace and does not touch `.bak`. A first save from the built-in defaults creates the file (and its directory if needed) without a `.bak` copy. Saving rewrites the file from the configuration model, so comments and manual layout are not kept; the editor and save notice say this. After a successful save the service reloads the watchlist in place and the dashboard refreshes, keeping the active filter and sort.
 
 ```toml
 [[crypto]]
@@ -241,6 +244,7 @@ dashboard-crypto-stocks/
     ├── test_backtest.py    # Offline backtest algorithm, metrics and CLI tests
     ├── test_detail.py      # Full-screen asset detail view tests
     ├── test_i18n.py        # Language detection, PT-PT/EN output and Ctrl+P tests
+    ├── test_python310_compat.py # Python 3.10 API guard and tomli fallback tests
     ├── test_watchlist_editor.py # Watchlist editor, TOML writer and save flow tests
     ├── test_markets.py     # Lisbon/US market session tests
     ├── test_service.py     # Service layer tests
@@ -260,7 +264,7 @@ source .venv/bin/activate
 pytest
 ```
 
-CI (`.github/workflows/ci.yml`) runs `python -m compileall -q src` and the full test suite on Python 3.10 and 3.12 for every push and pull request.
+CI (`.github/workflows/ci.yml`) runs `python -m compileall -q src` and the full test suite on Python 3.10 and 3.12 for every push and pull request. A permanent test (`tests/test_python310_compat.py`) parses the sources with `ast` and fails on 3.11+/3.12+ APIs (`datetime.UTC`, `asyncio.timeout`, `TaskGroup`, `StrEnum`, `typing.Self`, `ExceptionGroup`, `itertools.batched`, `sqlite3.Connection.autocommit`), and exercises the conditional `tomli` fallback, so 3.10 parity is also checked locally.
 
 ## License
 

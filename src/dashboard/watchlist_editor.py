@@ -2,32 +2,45 @@
 
 import inspect
 from pathlib import Path
+from typing import Optional
 
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Select, Static
 
 from dashboard.i18n import t
 from dashboard.watchlist import (
     AssetSpec,
+    LoadStatus,
     Watchlist,
     WatchlistError,
     add_asset,
     default_watchlist_path,
     edit_asset,
+    load_status,
+    load_watchlist,
     remove_asset,
     save_watchlist,
 )
 
 EDITOR_COLOR_ERROR = "#ff6b6b"
+EDITOR_COLOR_WARN = "#ffd166"
 EDITOR_NEW_VALUE = "__new__"
 EDITOR_KINDS = (
     ("crypto", "wl_kind_crypto"),
     ("stock", "wl_kind_stock"),
     ("psi20", "wl_kind_psi20"),
+)
+EDITOR_CONTROLS = (
+    "#editor-existing",
+    "#editor-kind",
+    "#editor-key",
+    "#editor-ticker",
+    "#editor-name",
 )
 
 
@@ -35,7 +48,10 @@ class WatchlistEditorScreen(ModalScreen[None]):
     """Small form to add, edit or remove assets and save watchlist.toml."""
 
     CSS_PATH = "styles.css"
-    BINDINGS = [Binding("escape", "cancel", "Close", show=False)]
+    BINDINGS = [
+        Binding("escape", "cancel", "Close", show=False),
+        Binding("f5", "reload", "Reload", show=False),
+    ]
 
     def __init__(
         self,
@@ -53,16 +69,22 @@ class WatchlistEditorScreen(ModalScreen[None]):
         self._action = action
         self._selected_key = selected_key
         self._loading = False
+        self._read_only = False
+        self._pending_remove: Optional[AssetSpec] = None
 
-    def compose(self) -> ComposeResult:
-        options = [(t("wl_editor_new"), EDITOR_NEW_VALUE)] + [
+    def _asset_options(self) -> list[tuple[str, str]]:
+        return [(t("wl_editor_new"), EDITOR_NEW_VALUE)] + [
             (f"{spec.ticker} · {spec.name} ({spec.key})", spec.key)
             for spec in self._watchlist.all_specs()
         ]
+
+    def compose(self) -> ComposeResult:
+        options = self._asset_options()
         kind_options = [(t(label_key), value) for value, label_key in EDITOR_KINDS]
         with Vertical(id="editor-container"):
             yield Static(Text(t("wl_editor_title")), id="editor-title")
             yield Static(Text(t("wl_editor_note")), id="editor-note")
+            yield Static("", id="editor-banner")
             with Horizontal(classes="editor-row"):
                 yield Static(Text(t("wl_editor_existing")), classes="editor-label")
                 yield Select(options, value=options[0][1], id="editor-existing")
@@ -88,10 +110,22 @@ class WatchlistEditorScreen(ModalScreen[None]):
                     id="editor-name",
                 )
             yield Static("", id="editor-error")
+            with Vertical(id="editor-confirm"):
+                yield Static("", id="editor-confirm-text")
+                with Horizontal(id="editor-confirm-buttons"):
+                    yield Button(
+                        t("wl_confirm_remove_yes"),
+                        id="confirm-remove",
+                        variant="error",
+                    )
+                    yield Button(
+                        t("wl_confirm_remove_cancel"), id="confirm-cancel"
+                    )
             with Horizontal(id="editor-buttons"):
                 yield Button(t("wl_editor_add"), id="editor-add", variant="primary")
                 yield Button(t("wl_editor_update"), id="editor-update")
                 yield Button(t("wl_editor_remove"), id="editor-remove", variant="error")
+                yield Button(t("wl_editor_reload"), id="editor-reload")
                 yield Button(t("wl_editor_close"), id="editor-close")
 
     def on_mount(self) -> None:
@@ -101,6 +135,15 @@ class WatchlistEditorScreen(ModalScreen[None]):
         self._ticker = self.query_one("#editor-ticker", Input)
         self._name = self.query_one("#editor-name", Input)
         self._error = self.query_one("#editor-error", Static)
+        self._banner = self.query_one("#editor-banner", Static)
+        self._confirm = self.query_one("#editor-confirm", Vertical)
+        self._confirm_text = self.query_one("#editor-confirm-text", Static)
+
+        if load_status(self._watchlist) is LoadStatus.INVALID:
+            self._reset_new()
+            self._apply_read_only(True)
+            self.query_one("#editor-reload", Button).focus()
+            return
         specs = self._watchlist.all_specs()
         if self._action == "add" or not specs:
             self._existing.value = EDITOR_NEW_VALUE
@@ -119,6 +162,27 @@ class WatchlistEditorScreen(ModalScreen[None]):
             self.query_one("#editor-remove", Button).focus()
         else:
             self._key.focus()
+
+    def _apply_read_only(self, read_only: bool) -> None:
+        self._read_only = read_only
+        for selector in EDITOR_CONTROLS:
+            self.query_one(selector).disabled = read_only
+        for button_id in ("editor-add", "editor-update", "editor-remove"):
+            self.query_one(f"#{button_id}", Button).disabled = read_only
+        if read_only:
+            banner = Text()
+            banner.append(t("wl_editor_read_only_title"), style=f"bold {EDITOR_COLOR_WARN}")
+            banner.append("\n" + t("wl_editor_read_only"), style=EDITOR_COLOR_WARN)
+            error = self._watchlist.error or ""
+            if error:
+                banner.append("\n" + error, style=EDITOR_COLOR_ERROR)
+            self._banner.update(banner)
+            self._banner.display = True
+            self._set_error("")
+        else:
+            self._banner.update(Text(""))
+            self._banner.display = False
+            self._sync_kind()
 
     def _load_asset(self, key: str) -> None:
         lowered = key.lower()
@@ -155,10 +219,48 @@ class WatchlistEditorScreen(ModalScreen[None]):
         self._set_error("")
 
     def _sync_kind(self) -> None:
-        self._ticker.disabled = self._kind.value != "crypto"
+        self._ticker.disabled = self._read_only or self._kind.value != "crypto"
 
     def _set_error(self, message: str) -> None:
         self._error.update(Text(message, style=EDITOR_COLOR_ERROR) if message else Text(""))
+
+    def action_reload(self) -> None:
+        """Re-read watchlist.toml and leave or enter read-only mode."""
+        fresh = load_watchlist(self._path)
+        self._watchlist = fresh
+        self._pending_remove = None
+        self._confirm.display = False
+        if load_status(fresh) is LoadStatus.INVALID:
+            self._apply_read_only(True)
+            self.query_one("#editor-reload", Button).focus()
+            return
+        self._apply_read_only(False)
+        self._set_error("")
+        specs = fresh.all_specs()
+        keys = [spec.key for spec in specs]
+        chosen: Optional[str] = None
+        self._loading = True
+        try:
+            self._existing.set_options(self._asset_options())
+            if self._action == "add" or not keys:
+                self._existing.value = EDITOR_NEW_VALUE
+            else:
+                chosen = (
+                    self._selected_key
+                    if self._selected_key in keys
+                    else keys[0]
+                )
+                self._existing.value = chosen
+        finally:
+            self._loading = False
+        if chosen is None:
+            self._reset_new()
+        else:
+            self._load_asset(chosen)
+        if self._action == "remove" and chosen is not None:
+            self.query_one("#editor-remove", Button).focus()
+        else:
+            self._key.focus()
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if self._loading:
@@ -179,11 +281,47 @@ class WatchlistEditorScreen(ModalScreen[None]):
             return None
         return str(value)
 
-    async def _save_candidate(self, candidate: Watchlist) -> bool:
-        had_file = self._path.exists()
-        backup = (
-            self._path.with_name(self._path.name + ".bak") if had_file else None
+    def _find_spec(self, key: str) -> Optional[AssetSpec]:
+        lowered = key.lower()
+        for spec in self._watchlist.all_specs():
+            if spec.key.lower() == lowered:
+                return spec
+        return None
+
+    def request_remove(self) -> None:
+        """Show the removal confirmation for the selected asset."""
+        if self._read_only:
+            return
+        key = self._existing_key()
+        if key is None:
+            self._set_error(t("wl_editor_select_asset"))
+            return
+        spec = self._find_spec(key)
+        if spec is None:
+            self._set_error(t("wl_asset_missing", key=key))
+            return
+        self._pending_remove = spec
+        self._set_error("")
+        self._confirm_text.update(
+            Text(
+                t("wl_confirm_remove_body", ticker=spec.ticker, name=spec.name, key=spec.key),
+                style=EDITOR_COLOR_WARN,
+            )
         )
+        self._confirm.display = True
+        self.query_one("#confirm-cancel", Button).focus()
+
+    def cancel_remove(self) -> None:
+        """Hide the removal confirmation and keep the editor open."""
+        self._pending_remove = None
+        self._confirm.display = False
+        try:
+            self.query_one("#editor-remove", Button).focus()
+        except NoMatches:  # pragma: no cover - widget unmounted during teardown
+            pass
+
+    async def _save_candidate(self, candidate: Watchlist) -> bool:
+        before = self._path.read_bytes() if self._path.exists() else None
         try:
             saved = save_watchlist(candidate, self._path)
         except WatchlistError as exc:
@@ -192,6 +330,12 @@ class WatchlistEditorScreen(ModalScreen[None]):
         except OSError as exc:
             self._set_error(t("wl_save_error", error=exc))
             return False
+        after = self._path.read_bytes() if self._path.exists() else b""
+        backup = (
+            self._path.with_name(self._path.name + ".bak")
+            if before is not None and after != before
+            else None
+        )
         result = self._on_saved(saved, backup)
         if inspect.isawaitable(result):
             await result
@@ -200,6 +344,8 @@ class WatchlistEditorScreen(ModalScreen[None]):
 
     async def submit_add(self) -> bool:
         """Validate and save a new asset from the form fields."""
+        if self._read_only:
+            return False
         try:
             candidate = add_asset(
                 self._watchlist,
@@ -215,6 +361,8 @@ class WatchlistEditorScreen(ModalScreen[None]):
 
     async def submit_update(self) -> bool:
         """Validate and save edits to the selected asset."""
+        if self._read_only:
+            return False
         key = self._existing_key()
         if key is None:
             self._set_error(t("wl_editor_select_asset"))
@@ -233,11 +381,8 @@ class WatchlistEditorScreen(ModalScreen[None]):
             return False
         return await self._save_candidate(candidate)
 
-    async def submit_remove(self) -> bool:
-        """Remove the selected asset and its per-asset alert rules."""
-        key = self._existing_key()
-        if key is None:
-            self._set_error(t("wl_editor_select_asset"))
+    async def _remove_by_key(self, key: str) -> bool:
+        if self._read_only:
             return False
         try:
             candidate = remove_asset(self._watchlist, key)
@@ -246,6 +391,16 @@ class WatchlistEditorScreen(ModalScreen[None]):
             return False
         return await self._save_candidate(candidate)
 
+    async def confirm_remove(self) -> bool:
+        """Remove the asset only after request_remove() asked for confirmation."""
+        spec = self._pending_remove
+        if spec is None or self._read_only:
+            return False
+        saved = await self._remove_by_key(spec.key)
+        if not saved:
+            self.cancel_remove()
+        return saved
+
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         button_id = event.button.id
         if button_id == "editor-add":
@@ -253,9 +408,18 @@ class WatchlistEditorScreen(ModalScreen[None]):
         elif button_id == "editor-update":
             await self.submit_update()
         elif button_id == "editor-remove":
-            await self.submit_remove()
+            self.request_remove()
+        elif button_id == "editor-reload":
+            self.action_reload()
         elif button_id == "editor-close":
             self.dismiss()
+        elif button_id == "confirm-remove":
+            await self.confirm_remove()
+        elif button_id == "confirm-cancel":
+            self.cancel_remove()
 
     def action_cancel(self) -> None:
+        if self._pending_remove is not None:
+            self.cancel_remove()
+            return
         self.dismiss()

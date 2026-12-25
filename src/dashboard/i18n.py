@@ -37,6 +37,7 @@ _CATALOG: dict[str, tuple[str, str]] = {
     "footer_period": ("Período", "Period"),
     "footer_filter": ("Filtrar", "Filter"),
     "footer_sort": ("Ordenar", "Sort"),
+    "footer_editor": ("Editor", "Editor"),
     "footer_palette": ("paleta", "palette"),
     # Command palette
     "cmd_add_asset_title": ("Adicionar ativo", "Add asset"),
@@ -627,6 +628,30 @@ _CATALOG: dict[str, tuple[str, str]] = {
         "Watchlist guardada em {path}. Comentários não são mantidos.",
         "Watchlist saved to {path}. Comments are not kept.",
     ),
+    "wl_editor_read_only_title": (
+        "Editor em modo de leitura",
+        "Editor in read-only mode",
+    ),
+    "wl_editor_read_only": (
+        "o watchlist.toml existe mas não é válido; corrija o ficheiro e use Recarregar (F5). Nada será gravado até lá.",
+        "watchlist.toml exists but is invalid; fix the file and use Reload (F5). Nothing will be saved until then.",
+    ),
+    "wl_editor_reload": ("Recarregar (F5)", "Reload (F5)"),
+    "wl_invalid_file_refused": (
+        "não é possível gravar sobre watchlist.toml inválido: {error}",
+        "cannot save over invalid watchlist.toml: {error}",
+    ),
+    "wl_roundtrip_mismatch": (
+        "a watchlist gerada não corresponde ao modelo; nada foi gravado",
+        "generated watchlist does not match the model; nothing was written",
+    ),
+    "wl_confirm_remove_title": ("Confirmar remoção", "Confirm removal"),
+    "wl_confirm_remove_body": (
+        "Remover {ticker} · {name} ({key}) da watchlist?",
+        "Remove {ticker} · {name} ({key}) from the watchlist?",
+    ),
+    "wl_confirm_remove_yes": ("Remover", "Remove"),
+    "wl_confirm_remove_cancel": ("Cancelar", "Cancel"),
 }
 
 
