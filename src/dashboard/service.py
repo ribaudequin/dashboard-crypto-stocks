@@ -20,6 +20,7 @@ from dashboard.config import (
     CIRCUIT_BREAKER_THRESHOLD,
     COINGECKO_BASE_URL,
     HTTP_TIMEOUT_SECONDS,
+    LATEST_QUOTES_MAX_AGE_SECONDS,
     DETAIL_DEFAULT_PERIOD,
     DETAIL_MAX_BARS,
     MAX_RETRIES,
@@ -98,7 +99,13 @@ def _load_bars_sync(store: HistoryStore, keys: Sequence[str]) -> dict[str, list[
 
 
 def _load_quotes_sync(store: HistoryStore, keys: Sequence[str]) -> dict[str, Quote]:
-    return store.load_latest_quotes(keys)
+    return store.load_latest_quotes(
+        keys, max_age_seconds=LATEST_QUOTES_MAX_AGE_SECONDS
+    )
+
+
+def _delete_latest_quotes_sync(store: HistoryStore, keys: Sequence[str]) -> int:
+    return store.delete_latest_quotes(keys)
 
 
 def _read_seed_due_sync(
@@ -609,6 +616,8 @@ class DashboardService:
         active assets with stored bars load them before the refresh.
         """
         missing_bars: list[str] = []
+        removed_keys: list[str] = []
+        previous_keys = {spec.key for spec in self._watchlist.all_specs()}
         while True:
             async with self._lock:
                 if not self._state._cycle_in_progress:
@@ -620,6 +629,7 @@ class DashboardService:
                         if key in specs_by_key
                     }
                     active_keys = set(specs_by_key)
+                    removed_keys = sorted(previous_keys - active_keys)
                     self._detail_bars = {
                         key: bars
                         for key, bars in self._detail_bars.items()
@@ -655,6 +665,15 @@ class DashboardService:
                     break
                 done = self._cycle_done
             await done.wait()
+        if removed_keys and self._history_store is not None:
+            removed = await self._run_db(
+                _delete_latest_quotes_sync, removed_keys
+            )
+            if removed is not _NO_STORE and removed:
+                logger.info(
+                    "Removed %d cached quote(s) for assets removed from watchlist",
+                    removed,
+                )
         await self._load_startup_bars(missing_bars)
         missing_quotes = [
             spec.key

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from dashboard.alerts import Alert, AlertState
+from dashboard.config import LATEST_QUOTES_MAX_AGE_SECONDS
 from dashboard.models import Quote
 from dashboard.series import Bar
 from dashboard.storage import (
@@ -169,7 +170,7 @@ def _quote(symbol="BTC", name="Bitcoin", price=50000.0, **overrides):
 
 def test_latest_quotes_roundtrip_and_record_cycle_updates_cache(store):
     store.save_latest_quotes({"bitcoin": _quote()}, 1000)
-    loaded = store.load_latest_quotes(["bitcoin", "missing"])
+    loaded = store.load_latest_quotes(["bitcoin", "missing"], now=1000)
     assert set(loaded) == {"bitcoin"}
     cached = loaded["bitcoin"]
     assert cached.price == 50000.0
@@ -182,13 +183,13 @@ def test_latest_quotes_roundtrip_and_record_cycle_updates_cache(store):
     store.save_latest_quotes(
         {"bitcoin": _quote(price=None, error="API error")}, 2000
     )
-    assert store.load_latest_quotes(["bitcoin"])["bitcoin"].price == 50000.0
+    assert store.load_latest_quotes(["bitcoin"], now=2000)["bitcoin"].price == 50000.0
 
     # Quotes with an error are ignored even when a price is present.
     store.save_latest_quotes(
         {"bitcoin": _quote(price=1.0, error="timeout")}, 2500
     )
-    assert store.load_latest_quotes(["bitcoin"])["bitcoin"].price == 50000.0
+    assert store.load_latest_quotes(["bitcoin"], now=2500)["bitcoin"].price == 50000.0
 
     store.record_cycle(
         {"bitcoin": _quote(price=51000.0)},
@@ -198,7 +199,82 @@ def test_latest_quotes_roundtrip_and_record_cycle_updates_cache(store):
         3000,
         quotes={"bitcoin": _quote(price=51000.0)},
     )
-    assert store.load_latest_quotes(["bitcoin"])["bitcoin"].price == 51000.0
+    assert store.load_latest_quotes(["bitcoin"], now=3000)["bitcoin"].price == 51000.0
+
+
+def test_load_latest_quotes_expires_old_rows_and_keeps_exact_limit(store, caplog):
+    store.save_latest_quotes({"bitcoin": _quote()}, 1000)
+    store.save_latest_quotes(
+        {"ethereum": _quote("ETH", "Ethereum", price=3000.0)}, 2000
+    )
+    with caplog.at_level("INFO", logger="dashboard.storage"):
+        loaded = store.load_latest_quotes(
+            ["bitcoin", "ethereum"], max_age_seconds=1000, now=3000
+        )
+    # ethereum was saved exactly max_age_seconds ago and is kept.
+    assert set(loaded) == {"ethereum"}
+    assert "Removed 1 expired cached quote(s)" in caplog.text
+    assert set(
+        store.load_latest_quotes(
+            ["bitcoin", "ethereum"], max_age_seconds=None
+        )
+    ) == {"ethereum"}
+
+    # Default limit comes from config (7 days).
+    store.save_latest_quotes({"bitcoin": _quote()}, 100000)
+    kept = store.load_latest_quotes(
+        ["bitcoin"], now=100000 + LATEST_QUOTES_MAX_AGE_SECONDS
+    )
+    assert set(kept) == {"bitcoin"}
+    store.save_latest_quotes({"bitcoin": _quote()}, 100000)
+    expired = store.load_latest_quotes(
+        ["bitcoin"], now=100001 + LATEST_QUOTES_MAX_AGE_SECONDS
+    )
+    assert expired == {}
+
+
+def test_delete_latest_quotes_removes_cache_but_keeps_bars(store):
+    store.save_latest_quotes(
+        {"bitcoin": _quote(), "ethereum": _quote("ETH", "Ethereum")}, 1000
+    )
+    store.upsert_bars("ethereum", [_bar(ts=3600, close=3000.0)], source="coingecko")
+
+    assert store.delete_latest_quotes(["ethereum", "missing"]) == 1
+    assert store.delete_latest_quotes([]) == 0
+    remaining = store.load_latest_quotes(
+        ["bitcoin", "ethereum"], max_age_seconds=None
+    )
+    assert set(remaining) == {"bitcoin"}
+    assert [bar.close for bar in store.recent_bars("ethereum", 10)] == [3000.0]
+
+
+def test_latest_quotes_skip_nan_price_and_clear_non_finite_fields(store):
+    store.save_latest_quotes({"bitcoin": _quote()}, 1000)
+    store.save_latest_quotes({"bitcoin": _quote(price=float("nan"))}, 2000)
+    store.save_latest_quotes({"bitcoin": _quote(price=float("inf"))}, 2000)
+    loaded = store.load_latest_quotes(["bitcoin"], max_age_seconds=None)["bitcoin"]
+    assert loaded.price == 50000.0
+
+    store.save_latest_quotes(
+        {
+            "bitcoin": _quote(
+                price=51000.0,
+                volume=float("inf"),
+                day_high=float("nan"),
+                day_low=float("-inf"),
+                change_24h=float("nan"),
+                change_percent_24h=float("inf"),
+            )
+        },
+        3000,
+    )
+    loaded = store.load_latest_quotes(["bitcoin"], max_age_seconds=None)["bitcoin"]
+    assert loaded.price == 51000.0
+    assert loaded.volume is None
+    assert loaded.day_high is None
+    assert loaded.day_low is None
+    assert loaded.change_24h is None
+    assert loaded.change_percent_24h is None
 
 
 def test_snapshots_upsert_conflict_and_strict_latest_before(store):

@@ -9,6 +9,9 @@ WATCHLIST_FILENAME = "watchlist.toml"
 SETTINGS_FILENAME = "settings.toml"
 HISTORY_DB_FILENAME = "history.db"
 
+# --- Startup quote cache ---
+LATEST_QUOTES_MAX_AGE_SECONDS = 7 * 24 * 3600
+
 # --- Refresh ---
 REFRESH_INTERVAL_SECONDS = 60
 INITIAL_REFRESH_DELAY_MAX_SECONDS = 30.0

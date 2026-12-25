@@ -6,13 +6,18 @@ import math
 import sqlite3
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from dashboard.alerts import Alert, AlertState
-from dashboard.config import APP_DIR_NAME, default_history_path
+from dashboard.config import (
+    APP_DIR_NAME,
+    LATEST_QUOTES_MAX_AGE_SECONDS,
+    default_history_path,
+)
 from dashboard.models import Quote
 from dashboard.series import SOURCE_INTERVALS, Bar
 
@@ -128,6 +133,14 @@ class SnapshotRecord:
     close: Optional[float] = None
     rsi: Optional[float] = None
     ema_gap: Optional[float] = None
+
+
+def _finite_number(value: Any) -> Optional[float]:
+    """Return a finite float, or None for missing/bool/NaN/Inf values."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
 
 
 def _epoch_seconds(value: int | float | datetime) -> int:
@@ -326,12 +339,8 @@ class HistoryStore:
         for asset, quote in quotes.items():
             if getattr(quote, "error", None) is not None:
                 continue
-            price = getattr(quote, "price", None)
-            if (
-                isinstance(price, bool)
-                or not isinstance(price, (int, float))
-                or not math.isfinite(float(price))
-            ):
+            price = _finite_number(getattr(quote, "price", None))
+            if price is None:
                 continue
             updated_at = getattr(quote, "updated_at", None)
             updated_ts = (
@@ -363,13 +372,13 @@ class HistoryStore:
                     getattr(quote, "source", None) or "coingecko",
                     getattr(quote, "symbol", None) or asset.upper(),
                     getattr(quote, "name", None) or asset,
-                    float(price),
-                    getattr(quote, "change_24h", None),
-                    getattr(quote, "change_percent_24h", None),
+                    price,
+                    _finite_number(getattr(quote, "change_24h", None)),
+                    _finite_number(getattr(quote, "change_percent_24h", None)),
                     updated_ts,
-                    getattr(quote, "volume", None),
-                    getattr(quote, "day_high", None),
-                    getattr(quote, "day_low", None),
+                    _finite_number(getattr(quote, "volume", None)),
+                    _finite_number(getattr(quote, "day_high", None)),
+                    _finite_number(getattr(quote, "day_low", None)),
                     int(saved_at),
                 ),
             )
@@ -384,8 +393,18 @@ class HistoryStore:
             with conn:
                 self._upsert_latest_quotes_locked(conn, quotes, ts)
 
-    def load_latest_quotes(self, assets: Sequence[str]) -> dict[str, Quote]:
-        """Load cached quotes (marked cached=True) for the requested assets."""
+    def load_latest_quotes(
+        self,
+        assets: Sequence[str],
+        max_age_seconds: Optional[float] = LATEST_QUOTES_MAX_AGE_SECONDS,
+        *,
+        now: Optional[float] = None,
+    ) -> dict[str, Quote]:
+        """Load cached quotes, deleting rows older than `max_age_seconds`.
+
+        A row saved exactly `max_age_seconds` ago is still kept. Pass
+        `max_age_seconds=None` to load without an age limit.
+        """
         keys = list(assets)
         if not keys:
             return {}
@@ -395,12 +414,27 @@ class HistoryStore:
             rows = conn.execute(
                 f"""
                 SELECT asset, source, symbol, name, price, change_24h,
-                       change_percent_24h, updated_at, volume, day_high, day_low
+                       change_percent_24h, updated_at, volume, day_high, day_low,
+                       saved_at
                 FROM latest_quotes
                 WHERE asset IN ({placeholders})
                 """,  # noqa: S608 - placeholders only
                 keys,
             ).fetchall()
+            if rows and max_age_seconds is not None:
+                now_ts = time.time() if now is None else float(now)
+                cutoff = now_ts - float(max_age_seconds)
+                expired = [row["asset"] for row in rows if row["saved_at"] < cutoff]
+                if expired:
+                    with conn:
+                        conn.executemany(
+                            "DELETE FROM latest_quotes WHERE asset = ?",
+                            [(asset,) for asset in expired],
+                        )
+                    logger.info(
+                        "Removed %d expired cached quote(s)", len(expired)
+                    )
+                    rows = [row for row in rows if row["saved_at"] >= cutoff]
         result: dict[str, Quote] = {}
         for row in rows:
             updated_ts = row["updated_at"]
@@ -424,6 +458,21 @@ class HistoryStore:
                 cached=True,
             )
         return result
+
+    def delete_latest_quotes(self, assets: Sequence[str]) -> int:
+        """Delete cached quotes for the given assets; returns rows removed."""
+        keys = list(assets)
+        if not keys:
+            return 0
+        with self._lock:
+            conn = self._connection()
+            placeholders = ", ".join("?" for _ in keys)
+            with conn:
+                cursor = conn.execute(
+                    f"DELETE FROM latest_quotes WHERE asset IN ({placeholders})",  # noqa: S608 - placeholders only
+                    keys,
+                )
+                return cursor.rowcount
 
     @staticmethod
     def _upsert_alerts_locked(

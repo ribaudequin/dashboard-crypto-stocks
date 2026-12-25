@@ -467,7 +467,7 @@ async def test_start_loads_cached_quotes_and_first_cycle_replaces_them(
         source="coingecko",
         updated_at=datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
     )
-    store.save_latest_quotes({"bitcoin": old_quote}, 1000)
+    store.save_latest_quotes({"bitcoin": old_quote}, int(time.time()))
     monkeypatch.setattr(service_module, "open_default_store", lambda: store)
 
     async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
@@ -512,7 +512,7 @@ async def test_startup_cached_quote_uses_watchlist_name(monkeypatch, tmp_path):
         name="Old Name",
         source="coingecko",
     )
-    store.save_latest_quotes({"bitcoin": old_quote}, 1000)
+    store.save_latest_quotes({"bitcoin": old_quote}, int(time.time()))
     monkeypatch.setattr(service_module, "open_default_store", lambda: store)
     watchlist = _watchlist_with(
         crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin Renamed"),)
@@ -719,6 +719,87 @@ async def test_refresh_all_skips_empty_sections(monkeypatch):
     await stocks_only.refresh_all()
     assert calls == [("stocks", ["AMD"])]
     assert stocks_only.get_quote("AMD").price == 200.0
+
+
+@pytest.mark.asyncio
+async def test_start_drops_expired_cached_quotes(monkeypatch, tmp_path, caplog):
+    """Cached quotes older than the config limit are ignored and deleted."""
+    store = HistoryStore(tmp_path / "history.db")
+    store.open()
+    old_quote = _make_quote("BTC", 49000.0, 1.0, source="coingecko")
+    store.save_latest_quotes({"bitcoin": old_quote}, 1000)
+    monkeypatch.setattr(service_module, "open_default_store", lambda: store)
+    watchlist = _watchlist_with(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),)
+    )
+    svc = DashboardService(watchlist=watchlist)
+    with caplog.at_level("INFO", logger="dashboard.storage"):
+        await svc.start()
+    try:
+        assert svc.get_quote("bitcoin") is None
+        assert store.load_latest_quotes(["bitcoin"], max_age_seconds=None) == {}
+    finally:
+        await svc.stop()
+    assert "Removed 1 expired cached quote(s)" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_set_watchlist_deletes_cached_quote_of_removed_asset(monkeypatch, tmp_path):
+    """Removing an asset deletes its latest quote row but keeps stored bars."""
+    store = HistoryStore(tmp_path / "history.db")
+    store.open()
+    store.save_latest_quotes(
+        {
+            "bitcoin": _make_quote("BTC", 50000.0, 100.0, source="coingecko"),
+            "ethereum": _make_quote("ETH", 3000.0, 10.0, source="coingecko"),
+        },
+        int(time.time()),
+    )
+    store.upsert_bars(
+        "ethereum",
+        [
+            Bar(
+                ts=int(time.time()) - 3600,
+                close=3000.0,
+                high=3010.0,
+                low=2990.0,
+                has_ohlc=True,
+                synthetic_ts=True,
+            )
+        ],
+        source="coingecko",
+    )
+    monkeypatch.setattr(service_module, "open_default_store", lambda: store)
+
+    async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
+        return {}, {}
+
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
+        return {}, {}
+
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+    old = _watchlist_with(
+        crypto=(
+            AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),
+            AssetSpec("ethereum", "crypto", "ETH", "Ethereum"),
+        )
+    )
+    new = _watchlist_with(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),)
+    )
+    svc = DashboardService(watchlist=old)
+    await svc.start()
+    try:
+        assert svc.get_quote("ethereum") is not None
+        await svc.set_watchlist(new)
+        assert store.load_latest_quotes(["ethereum"], max_age_seconds=None) == {}
+        assert "bitcoin" in store.load_latest_quotes(
+            ["bitcoin"], max_age_seconds=None
+        )
+        assert [b.close for b in store.recent_bars("ethereum", 10)] == [3000.0]
+    finally:
+        await svc.stop()
 
 
 @pytest.mark.asyncio
