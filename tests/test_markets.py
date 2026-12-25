@@ -228,6 +228,24 @@ def test_us_status_dst_open_close_utc():
     assert status.next_change == _utc(2026, 7, 1, 20, 0)
 
 
+def test_unknown_market_raises_value_error():
+    with pytest.raises(ValueError):
+        market_is_open("unknown")
+    with pytest.raises(ValueError):
+        market_status("unknown")
+    with pytest.raises(ValueError):
+        holiday_name_key("unknown", "christmas")
+
+
+def test_juneteenth_holiday_applies_only_from_2022():
+    assert market_is_open(MARKET_US, _utc(2021, 6, 18, 15, 0)) is True
+    assert "juneteenth" not in _us_holidays(2021).values()
+    status = market_status(MARKET_US, _utc(2022, 6, 20, 15, 0))
+    assert status.is_open is False
+    assert status.reason == REASON_HOLIDAY
+    assert status.holiday_id == "juneteenth"
+
+
 def test_every_holiday_has_pt_and_en_catalog_name():
     for market, holidays in (
         (MARKET_US, _us_holidays(2026)),

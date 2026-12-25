@@ -109,6 +109,13 @@ def test_format_price_keeps_precision_below_ten_cents():
     assert format_price(0.5, "€") == "€0.50"
 
 
+def test_format_price_rounds_before_choosing_decimals():
+    """A value that rounds to 0.10 is shown with two decimals."""
+    assert format_price(0.09996, "€") == "€0.10"
+    assert format_price(0.0964, "€") == "€0.0964"
+    assert format_price(0.0999, "$") == "$0.0999"
+
+
 def test_cached_quote_after_failed_refresh_is_shown_stale():
     """A cached quote whose live refresh failed shows stale/antigo, not cache."""
     quote = Quote(

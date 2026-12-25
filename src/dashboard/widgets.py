@@ -49,7 +49,8 @@ SIGNAL_COLORS = {
 def format_price(price: Optional[float], currency: str = "$") -> str:
     if price is None:
         return t("not_available")
-    decimals = 4 if 0.0 < abs(price) < 0.10 else 2
+    rounded = round(price, 4)
+    decimals = 4 if 0.0 < abs(rounded) < 0.10 else 2
     return f"{currency}{price:,.{decimals}f}"
 
 

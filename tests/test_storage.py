@@ -277,6 +277,13 @@ def test_latest_quotes_skip_nan_price_and_clear_non_finite_fields(store):
     assert loaded.change_percent_24h is None
 
 
+def test_latest_quotes_naive_updated_at_is_stored_as_utc(store):
+    naive = datetime(2026, 1, 2, 3, 4, 5)
+    store.save_latest_quotes({"bitcoin": _quote(updated_at=naive)}, 1000)
+    cached = store.load_latest_quotes(["bitcoin"], max_age_seconds=None)["bitcoin"]
+    assert cached.updated_at == datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+
+
 def test_snapshots_upsert_conflict_and_strict_latest_before(store):
     store.upsert_snapshots(
         [SnapshotRecord("bitcoin", 100, "COMPRA", 2, 50000.0, 55.0, 1.2)]

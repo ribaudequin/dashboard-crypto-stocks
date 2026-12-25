@@ -31,6 +31,14 @@ _EARLY_CLOSE_TIME = {
 }
 
 
+def _market_spec(market: str) -> tuple[ZoneInfo, time, time]:
+    """Return the timezone, open time and regular close time for a market."""
+    spec = _MARKETS.get(market)
+    if spec is None:
+        raise ValueError(f"Unknown market: {market!r}")
+    return spec
+
+
 @dataclass(frozen=True)
 class MarketStatus:
     """Snapshot of a market's session state at one moment.
@@ -57,6 +65,7 @@ def market_for_symbol(symbol: str) -> str:
 
 def holiday_name_key(market: str, holiday_id: str) -> str:
     """Return the i18n catalog key for a market holiday id."""
+    _market_spec(market)
     return f"holiday_{market}_{holiday_id}"
 
 
@@ -109,12 +118,13 @@ def _us_holidays(year: int) -> dict[date, str]:
         _nth_weekday(year, 9, 0, 1): "labor_day",
         _nth_weekday(year, 11, 3, 4): "thanksgiving",
     }
-    fixed = (
+    fixed = [
         (date(year, 1, 1), False, "new_year"),
-        (date(year, 6, 19), True, "juneteenth"),
         (date(year, 7, 4), True, "independence"),
         (date(year, 12, 25), True, "christmas"),
-    )
+    ]
+    if year >= 2022:
+        fixed.append((date(year, 6, 19), True, "juneteenth"))
     for day, saturday_to_friday, holiday_id in fixed:
         observed = _observed(day, saturday_to_friday=saturday_to_friday)
         if observed is not None:
@@ -195,7 +205,7 @@ def _session_close_time(market: str, day: date) -> Optional[time]:
 
 def market_is_open(market: str, now: Optional[datetime] = None) -> bool:
     """Return whether a market is in session (weekday, holiday and early-close aware)."""
-    tz, start, _ = _MARKETS[market]
+    tz, start, _ = _market_spec(market)
     local = (now or datetime.now(timezone.utc)).astimezone(tz)
     close = _session_close_time(market, local.date())
     if close is None:
@@ -223,7 +233,7 @@ def _next_open(
 
 def market_status(market: str, now: Optional[datetime] = None) -> MarketStatus:
     """Return whether a market is open, why it is closed and when it changes."""
-    tz, start, regular_close = _MARKETS[market]
+    tz, start, regular_close = _market_spec(market)
     local = (now or datetime.now(timezone.utc)).astimezone(tz)
     day = local.date()
     early = day in _early_closes_for(market, day.year)

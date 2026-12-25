@@ -11,6 +11,7 @@ from typing import Optional, Sequence
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, ScrollableContainer, Vertical
+from textual.css.query import NoMatches
 from textual.screen import Screen
 from textual.widgets import Footer, Static
 
@@ -518,7 +519,7 @@ class DashboardScreen(Screen):
         """Titles reflect the active layout (no decorative icons in table mode)."""
         try:
             title = self.query_one("#app-title", Static)
-        except Exception:  # noqa: BLE001 - unmounted lightweight tests
+        except NoMatches:  # unmounted lightweight tests
             return
         plain = self._layout == LAYOUT_PROFESSIONAL
         app_title = t("app_title_upper")
@@ -559,7 +560,7 @@ class DashboardScreen(Screen):
     def _update_back_text(self) -> None:
         try:
             back = self.query_one("#detail-back", Static)
-        except Exception:  # noqa: BLE001 - unmounted lightweight tests
+        except NoMatches:  # unmounted lightweight tests
             return
         back.update(_back_text())
 

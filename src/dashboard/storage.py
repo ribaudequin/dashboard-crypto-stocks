@@ -343,9 +343,12 @@ class HistoryStore:
             if price is None:
                 continue
             updated_at = getattr(quote, "updated_at", None)
-            updated_ts = (
-                updated_at.timestamp() if isinstance(updated_at, datetime) else None
-            )
+            if isinstance(updated_at, datetime):
+                if updated_at.tzinfo is None:
+                    updated_at = updated_at.replace(tzinfo=timezone.utc)
+                updated_ts = updated_at.timestamp()
+            else:
+                updated_ts = None
             conn.execute(
                 """
                 INSERT INTO latest_quotes(

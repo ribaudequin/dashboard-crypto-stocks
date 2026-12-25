@@ -241,6 +241,21 @@ def test_section_market_status_is_none_when_section_mixes_markets():
     assert screens_module._section_market_status([]) is None
 
 
+def test_update_mode_texts_swallows_only_lookup_errors(monkeypatch):
+    screen = DashboardScreen(service=object())
+    screen._update_mode_texts()
+    screen._update_back_text()
+
+    def boom(*args, **kwargs):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(DashboardScreen, "query_one", boom)
+    with pytest.raises(ValueError):
+        screen._update_mode_texts()
+    with pytest.raises(ValueError):
+        screen._update_back_text()
+
+
 @pytest.mark.asyncio
 async def test_tick_updates_market_status_without_refresh(monkeypatch):
     """A market change between cycles updates the title on the 1 s tick."""
