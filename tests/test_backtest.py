@@ -12,7 +12,10 @@ from dashboard import backtest
 from dashboard.analysis import SIGNAL_BUY, SIGNAL_HOLD, SIGNAL_SELL
 from dashboard.backtest import (
     ASSET_ALL,
+    BACKTEST_SCHEMA_VERSION,
     FIXED_METRIC_COLUMNS,
+    MAX_HORIZON_HOURS,
+    MAX_HORIZONS,
     IN_SAMPLE,
     OUT_OF_SAMPLE,
     SPLIT_ALL,
@@ -27,6 +30,7 @@ from dashboard.backtest import (
     normalize_asset_filters,
     run_backtest,
     split_points,
+    validate_horizons,
     wilson_ci,
 )
 from dashboard.series import Bar, PricePoint
@@ -556,9 +560,15 @@ def test_cli_text_csv_json_formats_and_asset_filter(tmp_path, capsys):
     assert reader.fieldnames == list(FIXED_METRIC_COLUMNS) + [
         "threshold",
         "split",
+        "horizon_hours",
+        "schema_version",
     ]
     rows = list(reader)
     assert rows
+    assert all(row["horizon_hours"] == "24.000000" for row in rows)
+    assert all(
+        row["schema_version"] == str(BACKTEST_SCHEMA_VERSION) for row in rows
+    )
     buy_rows = [
         row
         for row in rows
@@ -587,6 +597,9 @@ def test_cli_text_csv_json_formats_and_asset_filter(tmp_path, capsys):
     captured = capsys.readouterr()
     assert code == 0
     payload = json.loads(captured.out)
+    assert payload["schema_version"] == BACKTEST_SCHEMA_VERSION
+    assert payload["horizon_hours"] == 24.0
+    assert payload["horizons_hours"] == [24.0]
     assert payload["score_thresholds"] == [1, 3]
     assert payload["overlap_warning"] is False
     assert payload["warning"] == "o desempenho passado não é preditivo"
@@ -599,6 +612,7 @@ def test_cli_text_csv_json_formats_and_asset_filter(tmp_path, capsys):
     )
     assert payload["rows"][0]["split"] == SPLIT_ALL
     assert payload["rows"][0]["threshold"] is None
+    assert all(row["horizon_hours"] == 24.0 for row in payload["rows"])
     sweep_payload_rows = [
         row for row in payload["rows"] if row["threshold"] is not None
     ]
@@ -837,3 +851,213 @@ def test_backfill_is_opt_in_and_mocked_storage(tmp_path, monkeypatch, capsys):
         53.0,
         54.0,
     ]
+
+
+def test_validate_horizons_accepts_single_and_lists_and_rejects_invalid():
+    assert validate_horizons() == (24.0,)
+    assert validate_horizons(30) == (30.0,)
+    assert validate_horizons(horizon_hours_list=[1, 2.5, 24]) == (
+        1.0,
+        2.5,
+        24.0,
+    )
+    max_list = [1, 2, 3, 4, MAX_HORIZON_HOURS]
+    assert validate_horizons(horizon_hours_list=max_list) == tuple(
+        float(value) for value in max_list
+    )
+    for bad in (
+        [],
+        [0],
+        [-1],
+        [float("nan")],
+        [float("inf")],
+        [24, 24],
+        [48, 24],
+        [1, 2, 3, 4, 5, 6],
+        ["x"],
+        [MAX_HORIZON_HOURS + 0.1],
+    ):
+        with pytest.raises(ValueError):
+            validate_horizons(horizon_hours_list=bad)
+    with pytest.raises(ValueError):
+        validate_horizons(0)
+    with pytest.raises(ValueError):
+        validate_horizons(MAX_HORIZON_HOURS + 1)
+    with pytest.raises(ValueError):
+        validate_horizons(float("nan"))
+    with pytest.raises(ValueError):
+        run_backtest([], horizon_hours_list=[48, 24])
+    with pytest.raises(ValueError):
+        run_backtest([], horizon_hours_list=[])
+
+
+def test_multi_horizon_predicate_warmup_tail_and_hand_computable_returns():
+    closes = rising_closes(30)
+    result = run_backtest(
+        [AssetBars("bitcoin", 3600, make_bars(closes))],
+        step_hours=1,
+        horizon_hours_list=[1.0, 2.0],
+        score_thresholds=(2,),
+    )
+    assert result.horizon_hours == 1.0
+    assert result.horizon_hours_list == (1.0, 2.0)
+    assert result.all_horizons() == (1.0, 2.0)
+    rows_per_horizon = 2 * 4 + len(result.score_thresholds) * 2 * 4
+    for horizon in (1.0, 2.0):
+        h = int(horizon)
+        points = [p for p in result.points if p.horizon_hours == horizon]
+        # Warm-up is 24 bars; the tail drops h bars. With 30 bars,
+        # warm-up (24) is larger than the tail drop (h <= 2).
+        assert len(points) == len(closes) - h - 24
+        expected_indices = list(range(24, len(closes) - h))
+        assert [p.ts for p in points] == [
+            START + index * 3600 for index in expected_indices
+        ]
+        for point in points:
+            index = (point.ts - START) // 3600
+            expected = (closes[index + h] / closes[index] - 1.0) * 100.0
+            assert point.return_pct == pytest.approx(expected)
+        rows_h = [row for row in result.rows if row.horizon_hours == horizon]
+        assert len(rows_h) == rows_per_horizon
+        overall = next(
+            row
+            for row in rows_h
+            if row.asset == "bitcoin"
+            and row.signal == "ALL"
+            and row.threshold is None
+            and row.split == SPLIT_ALL
+        )
+        assert overall.n == len(closes) - h - 24
+    assert len(result.rows) == 2 * rows_per_horizon
+
+
+def test_multi_horizon_cli_csv_json_text_and_schema_version(tmp_path, capsys):
+    path = write_db(tmp_path, {"bitcoin": make_bars(rising_closes())})
+    result = run_backtest(
+        load_asset_bars(path), score_thresholds=(2,)
+    )
+    assert result.horizon_hours == 24.0
+    assert result.all_horizons() == (24.0,)
+    assert {row.horizon_hours for row in result.rows} == {24.0}
+
+    code = backtest.main(
+        [
+            "--db",
+            str(path),
+            "--format",
+            "json",
+            "--horizons-hours",
+            "12,48",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    payload = json.loads(captured.out)
+    assert payload["schema_version"] == BACKTEST_SCHEMA_VERSION
+    assert payload["horizon_hours"] == 12.0
+    assert payload["horizons_hours"] == [12.0, 48.0]
+    rows_12 = [r for r in payload["rows"] if r["horizon_hours"] == 12.0]
+    rows_48 = [r for r in payload["rows"] if r["horizon_hours"] == 48.0]
+    assert rows_12 and len(rows_12) == len(rows_48)
+    assert len(payload["rows"]) == len(rows_12) + len(rows_48)
+    assert all(set(FIXED_METRIC_COLUMNS) <= set(r) for r in payload["rows"])
+
+    code = backtest.main(
+        [
+            "--db",
+            str(path),
+            "--format",
+            "csv",
+            "--horizons-hours",
+            "12,48",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    reader = csv.DictReader(io.StringIO(captured.out))
+    assert reader.fieldnames == list(FIXED_METRIC_COLUMNS) + [
+        "threshold",
+        "split",
+        "horizon_hours",
+        "schema_version",
+    ]
+    rows = list(reader)
+    assert {float(row["horizon_hours"]) for row in rows} == {12.0, 48.0}
+    assert all(row["schema_version"] == str(BACKTEST_SCHEMA_VERSION) for row in rows)
+    assert all(row["threshold"] == "" for row in rows[:2])
+
+    code = backtest.main(
+        ["--db", str(path), "--horizons-hours", "12,48"]
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "Horizonte" in captured.out
+    assert "12" in captured.out and "48" in captured.out
+    assert "Aviso de sobreposição" in captured.out
+    assert "12, 48" in captured.out
+
+    code = backtest.main(
+        [
+            "--db",
+            str(path),
+            "--format",
+            "json",
+            "--horizon-hours",
+            "30",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    payload = json.loads(captured.out)
+    assert payload["horizon_hours"] == 30.0
+    assert payload["horizons_hours"] == [30.0]
+    assert {row["horizon_hours"] for row in payload["rows"]} == {30.0}
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--horizons-hours", ""],
+        ["--horizons-hours", "0"],
+        ["--horizons-hours", "nan"],
+        ["--horizons-hours", "inf"],
+        ["--horizons-hours", "-1"],
+        ["--horizons-hours", "72,24"],
+        ["--horizons-hours", "24,24"],
+        ["--horizons-hours", "1,2,3,4,5,6"],
+        ["--horizons-hours", "8761"],
+        ["--horizons-hours", "abc"],
+        ["--horizon-hours", "0"],
+        ["--horizon-hours", "nan"],
+        ["--horizon-hours", "8761"],
+        ["--horizon-hours", "24", "--horizons-hours", "24,48"],
+    ],
+)
+def test_cli_horizon_validation_errors(tmp_path, argv):
+    path = write_db(tmp_path, {"bitcoin": make_bars(rising_closes())})
+    with pytest.raises(SystemExit):
+        backtest.main(["--db", str(path), *argv])
+
+
+def test_multi_horizon_overlap_warning_lists_horizons(tmp_path, capsys):
+    path = write_db(tmp_path, {"bitcoin": make_bars(rising_closes())})
+    args = [
+        "--db",
+        str(path),
+        "--step-hours",
+        "6",
+        "--horizons-hours",
+        "12,48",
+    ]
+    code = backtest.main([*args, "--format", "json"])
+    captured = capsys.readouterr()
+    assert code == 0
+    payload = json.loads(captured.out)
+    assert payload["overlap_warning"] is True
+    assert "não são independentes" in payload["overlap_note"]
+
+    code = backtest.main(args)
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "sobreposição" in captured.out.lower()
+    assert "12, 48" in captured.out

@@ -188,7 +188,8 @@ Missing or insufficient-history values show `—`. History is currently limited 
 ```bash
 python -m dashboard.backtest \
   [--db PATH] [--asset KEY ...] [--since YYYY-MM-DD] [--until YYYY-MM-DD] \
-  [--step-hours N] [--horizon-hours H] [--format text|csv|json] \
+  [--step-hours N] [--horizon-hours H | --horizons-hours H1,H2,...] \
+  [--format text|csv|json] \
   [--score-thresholds 1,2,3] [--flat-atr-multiple 0.25] [--backfill]
 ```
 
@@ -197,7 +198,7 @@ Defaults and options:
 - `--db`: SQLite history database (default `$XDG_STATE_HOME/dashboard-crypto-stocks/history.db` or `~/.local/state/...`).
 - `--asset KEY ...`: filter by asset key, case-insensitive and normalised to watchlist/DB convention; repeatable.
 - `--since` / `--until`: inclusive UTC calendar dates; the first test bar is at least 24 h after the effective range start (`max(first bar, --since)`), and bars/exits after `--until` are not used.
-- `--step-hours` (default 24) and `--horizon-hours` (default 24): wall-clock UTC spacing and forward horizon. If step < horizon, an overlap warning is printed and the outputs include an overlapping-sample note.
+- `--step-hours` (default 24) and `--horizon-hours` (default 24): wall-clock UTC spacing and forward horizon. `--horizons-hours` accepts 1 to 5 comma-separated horizons (positive, finite, up to 8760 h each, ascending and unique); `--horizon-hours` and `--horizons-hours` cannot be combined. If step is shorter than any configured horizon, an overlap warning is printed and the outputs include an overlapping-sample note.
 - `--format`: `text` (default, aligned tables), `csv` or `json`.
 - `--score-thresholds` (default `1,2,3`): comma-separated positive thresholds for the score sweep.
 - `--flat-atr-multiple` (default `0.25`): flat band = multiple × ATR(14)% at the test bar when ATR is available, otherwise fixed 0.25%; never below 0.10%.
@@ -206,11 +207,11 @@ Defaults and options:
 Method:
 
 - Each signal uses only the last 21 bars ending at the test bar and calls the same `technical_signal()` threshold/score code as the dashboard; future bars never enter indicators or trend comparisons. Test points are the first bar at least 24 h after the range start, then stepped by `--step-hours`.
-- Entry is the close of the test bar; exit is the close of the first bar with `ts >= test_ts + horizon_hours * 3600` (wall-clock, works across 1 h and 15 min bars). Points without an exit bar or with non-finite/zero entry or exit are skipped. Forward return % = `(exit / entry - 1) * 100`.
+- Entry is the close of the test bar; exit is the close of the first bar with `ts >= test_ts + horizon_hours * 3600` (wall-clock, works across 1 h and 15 min bars). End-of-series points without an exit bar are dropped, never clamped to the last close: with bars indexed from 0, signal warm-up and a horizon of `h` bars, a point is evaluable only when `i >= warm-up` and `i + h <= len(bars) - 1`. Points with non-finite/zero entry or exit are skipped. Forward return % = `(exit / entry - 1) * 100`. Each configured horizon is evaluated independently.
 - Hit rules: `COMPRA` = return > 0, `VENDA` = return < 0, `MANTER` = `|return| <= flat band`. Direction against ±band defines up/down/flat.
 - Metrics per row: count `n`, `hit_rate` (fraction 0–1), Wilson 95% CI (`ci_low`, `ci_high`), average/median/best/worst forward return %, and `max_adverse_excursion_pct` (minimum close between entry and exit relative to entry; the row reports the worst/most negative value across its points).
 - Base rows cover each asset × `COMPRA`/`VENDA`/`MANTER`/`ALL`, plus global `asset=ALL` rows. The threshold sweep applies each threshold to the same score (`score >= t` buy, `score <= -t` sell, else hold) and splits each asset's points chronologically (first 70% `in_sample`, last 30% `out_of_sample`). Sweep rows are reported per asset, threshold, split and signal (`COMPRA`/`VENDA`/`MANTER`/`ALL`), so every asset keeps its own in-sample and out-of-sample results; a split with no points reports `n=0`.
-- The fixed documented metric fields are, in this order: `asset, signal, n, hit_rate, ci_low, ci_high, avg_return_pct, median_return_pct, best_return_pct, worst_return_pct, max_adverse_excursion_pct`. CSV columns contain exactly those 11 fields first, followed by the context columns `threshold` and `split`; JSON rows contain the same fixed fields plus `threshold` and `split`, and the JSON top level adds metadata (`step_hours`, `horizon_hours`, `flat_atr_multiple`, `score_thresholds`, `since`, `until`, `overlap_warning`, `overlap_note`, `warning`). Base rows have `threshold` empty/null and `split=all`; sweep rows have an integer `threshold` and `split=in_sample` or `out_of_sample`. Text output ends with the warning in the selected language (English: `past performance is not predictive`).
+- The fixed documented metric fields stay in this order: `asset, signal, n, hit_rate, ci_low, ci_high, avg_return_pct, median_return_pct, best_return_pct, worst_return_pct, max_adverse_excursion_pct`. CSV columns contain exactly those 11 fields first, followed by the context columns `threshold`, `split`, `horizon_hours` and `schema_version`; JSON rows contain the same fixed fields plus `threshold`, `split` and `horizon_hours`. `schema_version` is currently `2`: it is a column with the same value on every CSV row and a top-level JSON key. The JSON top level adds metadata (`schema_version`, `step_hours`, `horizon_hours` (first horizon for compatibility), `horizons_hours` (full list), `flat_atr_multiple`, `score_thresholds`, `since`, `until`, `overlap_warning`, `overlap_note`, `warning`). Base rows have `threshold` empty/null and `split=all`; sweep rows have an integer `threshold` and `split=in_sample` or `out_of_sample`. Text tables include a Horizon column, and output ends with the warning in the selected language (English: `past performance is not predictive`).
 - Insufficient history or missing exit bars produce `n=0` rows (or an empty result when the database has no bars); a missing database path returns exit code 1. Overlapping samples reduce independence, so treat small samples and the CI ranges with care.
 
 ### Optional backfill (`--backfill`)

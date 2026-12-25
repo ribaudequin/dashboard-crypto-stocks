@@ -364,6 +364,14 @@ _CATALOG: dict[str, tuple[str, str]] = {
         "({horizon:g}); forward windows overlap and samples are not "
         "independent.",
     ),
+    "bt_overlap_warning_many": (
+        "Aviso de sobreposição: step_hours ({step:g}) < horizon_hours "
+        "({horizons}); as janelas futuras sobrepõem-se e as amostras "
+        "não são independentes.",
+        "Overlap warning: step_hours ({step:g}) < horizon_hours "
+        "({horizons}); forward windows overlap and samples are not "
+        "independent.",
+    ),
     "bt_no_bars": (
         "Sem barras canónicas na base de dados.",
         "No canonical bars found in the database.",
@@ -382,6 +390,7 @@ _CATALOG: dict[str, tuple[str, str]] = {
         "(70% in-sample / 30% out-of-sample)",
     ),
     "bt_col_asset": ("Ativo", "Asset"),
+    "bt_col_horizon": ("Horizonte", "Horizon"),
     "bt_col_signal": ("Sinal", "Signal"),
     "bt_col_threshold": ("Limiar", "Threshold"),
     "bt_col_split": ("Amostra", "Split"),
@@ -429,6 +438,12 @@ _CATALOG: dict[str, tuple[str, str]] = {
         "Horizonte futuro em horas de relógio (predefinição: 24)",
         "Wall-clock forward horizon in hours (default: 24)",
     ),
+    "bt_help_horizons": (
+        "Horizontes futuros separados por vírgulas (máx. 5, até 8760 h; "
+        "ordenados e únicos)",
+        "Comma-separated forward horizons (max 5, up to 8760 h; sorted "
+        "and unique)",
+    ),
     "bt_help_format": (
         "Formato de saída (predefinição: text)",
         "Output format (default: text)",
@@ -464,8 +479,40 @@ _CATALOG: dict[str, tuple[str, str]] = {
     ),
     "bt_err_step": ("--step-hours tem de ser > 0", "--step-hours must be > 0"),
     "bt_err_horizon": (
-        "--horizon-hours tem de ser > 0",
-        "--horizon-hours must be > 0",
+        "--horizon-hours tem de ser finito e > 0",
+        "--horizon-hours must be finite and > 0",
+    ),
+    "bt_err_horizon_invalid": (
+        "horizonte inválido {value!r}",
+        "invalid horizon {value!r}",
+    ),
+    "bt_err_horizon_positive": (
+        "os horizontes têm de ser finitos e > 0",
+        "horizons must be finite and > 0",
+    ),
+    "bt_err_horizon_max": (
+        "os horizontes não podem exceder {max:g} h",
+        "horizons must not exceed {max:g} h",
+    ),
+    "bt_err_horizons_empty": (
+        "a lista de horizontes não pode estar vazia",
+        "horizons must not be empty",
+    ),
+    "bt_err_horizons_count": (
+        "no máximo {max} horizontes",
+        "at most {max} horizons are allowed",
+    ),
+    "bt_err_horizons_duplicate": (
+        "os horizontes não podem repetir-se",
+        "horizons must be unique",
+    ),
+    "bt_err_horizons_unsorted": (
+        "os horizontes têm de estar por ordem crescente",
+        "horizons must be sorted in ascending order",
+    ),
+    "bt_err_horizons_conflict": (
+        "use --horizon-hours ou --horizons-hours, não ambos",
+        "use either --horizon-hours or --horizons-hours, not both",
     ),
     "bt_err_flat": (
         "--flat-atr-multiple tem de ser >= 0",

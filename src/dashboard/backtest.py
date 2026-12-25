@@ -51,6 +51,9 @@ from dashboard.watchlist import load_watchlist
 
 DEFAULT_STEP_HOURS = 24.0
 DEFAULT_HORIZON_HOURS = 24.0
+MAX_HORIZON_HOURS = 8760.0
+MAX_HORIZONS = 5
+BACKTEST_SCHEMA_VERSION = 2
 DEFAULT_FLAT_ATR_MULTIPLE = 0.25
 DEFAULT_SCORE_THRESHOLDS = (1, 2, 3)
 
@@ -77,7 +80,12 @@ FIXED_METRIC_COLUMNS = (
     "worst_return_pct",
     "max_adverse_excursion_pct",
 )
-CSV_COLUMNS = FIXED_METRIC_COLUMNS + ("threshold", "split")
+CSV_COLUMNS = FIXED_METRIC_COLUMNS + (
+    "threshold",
+    "split",
+    "horizon_hours",
+    "schema_version",
+)
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +112,7 @@ class TestPoint:
     return_pct: float
     mae_pct: float
     flat: bool
+    horizon_hours: float = DEFAULT_HORIZON_HOURS
 
 
 @dataclass(frozen=True)
@@ -123,6 +132,7 @@ class MetricRow:
     max_adverse_excursion_pct: Optional[float]
     threshold: Optional[int] = None
     split: str = SPLIT_ALL
+    horizon_hours: float = DEFAULT_HORIZON_HOURS
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-friendly dict with rounded floats."""
@@ -143,6 +153,7 @@ class MetricRow:
             "max_adverse_excursion_pct": _round(self.max_adverse_excursion_pct),
             "threshold": self.threshold,
             "split": self.split,
+            "horizon_hours": self.horizon_hours,
         }
 
 
@@ -159,10 +170,18 @@ class BacktestResult:
     score_thresholds: tuple[int, ...] = DEFAULT_SCORE_THRESHOLDS
     since_date: Optional[str] = None
     until_date: Optional[str] = None
+    horizon_hours_list: tuple[float, ...] = ()
+
+    def all_horizons(self) -> tuple[float, ...]:
+        """Return every configured horizon, including the legacy single one."""
+        return self.horizon_hours_list or (self.horizon_hours,)
 
     @property
     def overlap_warning(self) -> bool:
-        return float(self.step_hours) < float(self.horizon_hours)
+        return any(
+            float(self.step_hours) < float(horizon)
+            for horizon in self.all_horizons()
+        )
 
 
 def wilson_ci(
@@ -219,6 +238,39 @@ def _signal_for_index(
     if any(not math.isfinite(close) for close in closes):
         return None
     return technical_signal(closes)
+
+
+def validate_horizons(
+    horizon_hours: float = DEFAULT_HORIZON_HOURS,
+    horizon_hours_list: Optional[Sequence[float]] = None,
+) -> tuple[float, ...]:
+    """Validate and return the forward horizons in ascending order."""
+    if horizon_hours_list is None:
+        raw_values: Sequence[Any] = (horizon_hours,)
+    else:
+        raw_values = list(horizon_hours_list)
+        if not raw_values:
+            raise ValueError("at least one horizon is required")
+    if len(raw_values) > MAX_HORIZONS:
+        raise ValueError(f"at most {MAX_HORIZONS} horizons are allowed")
+    values: list[float] = []
+    for raw in raw_values:
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            raise ValueError(f"invalid horizon: {raw!r}") from None
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError("horizon_hours must be finite and > 0")
+        if value > MAX_HORIZON_HOURS:
+            raise ValueError(
+                f"horizon_hours must be <= {MAX_HORIZON_HOURS:g}"
+            )
+        values.append(value)
+    if len(set(values)) != len(values):
+        raise ValueError("horizons must be unique")
+    if any(right <= left for left, right in zip(values, values[1:])):
+        raise ValueError("horizons must be sorted in ascending order")
+    return tuple(values)
 
 
 def build_test_points(
@@ -319,6 +371,7 @@ def build_test_points(
                 return_pct=return_pct,
                 mae_pct=mae_pct,
                 flat=flat,
+                horizon_hours=float(horizon_hours),
             )
         )
     return points
@@ -345,6 +398,7 @@ def compute_metrics(
     asset: str = ASSET_ALL,
     threshold: Optional[int] = None,
     split: str = SPLIT_ALL,
+    horizon_hours: float = DEFAULT_HORIZON_HOURS,
 ) -> MetricRow:
     """Compute count, hit rate, Wilson CI and return/MAE metrics."""
     if signal_class not in (
@@ -386,6 +440,7 @@ def compute_metrics(
             max_adverse_excursion_pct=None,
             threshold=threshold,
             split=split,
+            horizon_hours=horizon_hours,
         )
 
     returns = [point.return_pct for point in selected]
@@ -406,6 +461,7 @@ def compute_metrics(
         max_adverse_excursion_pct=min(maes),
         threshold=threshold,
         split=split,
+        horizon_hours=horizon_hours,
     )
 
 
@@ -429,6 +485,7 @@ def run_backtest(
     *,
     step_hours: float = DEFAULT_STEP_HOURS,
     horizon_hours: float = DEFAULT_HORIZON_HOURS,
+    horizon_hours_list: Optional[Sequence[float]] = None,
     flat_atr_multiple: float = DEFAULT_FLAT_ATR_MULTIPLE,
     score_thresholds: Sequence[int] = DEFAULT_SCORE_THRESHOLDS,
     since_ts: Optional[int] = None,
@@ -441,27 +498,32 @@ def run_backtest(
     for threshold in thresholds:
         if threshold <= 0:
             raise ValueError("score thresholds must be positive integers")
+    horizons = validate_horizons(horizon_hours, horizon_hours_list)
 
     assets = sorted(asset_bars, key=lambda item: item.asset)
     asset_names = [item.asset for item in assets]
-    points_by_asset: dict[str, list[TestPoint]] = {}
     all_points: list[TestPoint] = []
-    for item in assets:
-        points = build_test_points(
-            item.asset,
-            item.bars,
-            step_hours=step_hours,
-            horizon_hours=horizon_hours,
-            flat_atr_multiple=flat_atr_multiple,
-            since_ts=since_ts,
-            until_ts=until_ts,
-        )
-        points_by_asset[item.asset] = points
-        all_points.extend(points)
-
     rows: list[MetricRow] = []
-    if asset_names:
-        classes = (SIGNAL_BUY, SIGNAL_SELL, SIGNAL_HOLD, SIGNAL_ALL)
+    classes = (SIGNAL_BUY, SIGNAL_SELL, SIGNAL_HOLD, SIGNAL_ALL)
+    for horizon in horizons:
+        points_by_asset: dict[str, list[TestPoint]] = {}
+        horizon_points: list[TestPoint] = []
+        for item in assets:
+            points = build_test_points(
+                item.asset,
+                item.bars,
+                step_hours=step_hours,
+                horizon_hours=horizon,
+                flat_atr_multiple=flat_atr_multiple,
+                since_ts=since_ts,
+                until_ts=until_ts,
+            )
+            points_by_asset[item.asset] = points
+            horizon_points.extend(points)
+        all_points.extend(horizon_points)
+
+        if not asset_names:
+            continue
         for asset_name in asset_names:
             points = points_by_asset[asset_name]
             for signal_class in classes:
@@ -471,15 +533,17 @@ def run_backtest(
                         signal_class,
                         asset=asset_name,
                         split=SPLIT_ALL,
+                        horizon_hours=horizon,
                     )
                 )
         for signal_class in classes:
             rows.append(
                 compute_metrics(
-                    all_points,
+                    horizon_points,
                     signal_class,
                     asset=ASSET_ALL,
                     split=SPLIT_ALL,
+                    horizon_hours=horizon,
                 )
             )
 
@@ -500,6 +564,7 @@ def run_backtest(
                                 asset=asset_name,
                                 threshold=threshold,
                                 split=split_name,
+                                horizon_hours=horizon,
                             )
                         )
 
@@ -508,11 +573,12 @@ def run_backtest(
         points=all_points,
         assets=asset_names,
         step_hours=float(step_hours),
-        horizon_hours=float(horizon_hours),
+        horizon_hours=horizons[0],
         flat_atr_multiple=float(flat_atr_multiple),
         score_thresholds=thresholds,
         since_date=since_date,
         until_date=until_date,
+        horizon_hours_list=horizons,
     )
 
 
@@ -842,13 +908,23 @@ def format_text(result: BacktestResult) -> str:
     """Render the aligned text tables and warning footer."""
     lines: list[str] = []
     if result.overlap_warning:
-        lines.append(
-            t(
-                "bt_overlap_warning",
-                step=result.step_hours,
-                horizon=result.horizon_hours,
+        horizons = result.all_horizons()
+        if len(horizons) == 1:
+            lines.append(
+                t(
+                    "bt_overlap_warning",
+                    step=result.step_hours,
+                    horizon=horizons[0],
+                )
             )
-        )
+        else:
+            lines.append(
+                t(
+                    "bt_overlap_warning_many",
+                    step=result.step_hours,
+                    horizons=", ".join(f"{value:g}" for value in horizons),
+                )
+            )
         lines.append("")
 
     base_rows = [row for row in result.rows if row.threshold is None]
@@ -859,6 +935,7 @@ def format_text(result: BacktestResult) -> str:
     else:
         base_headers = (
             t("bt_col_asset"),
+            t("bt_col_horizon"),
             t("bt_col_signal"),
             t("bt_col_n"),
             t("bt_col_hit"),
@@ -869,9 +946,16 @@ def format_text(result: BacktestResult) -> str:
             t("bt_col_worst"),
             t("bt_col_mae"),
         )
-        base_right = (False, False, True, True, True, True, True, True, True, True)
+        base_right = (
+            False, True, False, True, True, True, True, True, True, True, True
+        )
         base_values = [
-            (row.asset, signal_label(row.signal), *_metric_cells(row))
+            (
+                row.asset,
+                f"{row.horizon_hours:g}",
+                signal_label(row.signal),
+                *_metric_cells(row),
+            )
             for row in base_rows
         ]
         lines.append(t("bt_title"))
@@ -885,6 +969,7 @@ def format_text(result: BacktestResult) -> str:
                 t("bt_col_threshold"),
                 t("bt_col_split"),
                 t("bt_col_asset"),
+                t("bt_col_horizon"),
                 t("bt_col_signal"),
                 t("bt_col_n"),
                 t("bt_col_hit"),
@@ -899,6 +984,7 @@ def format_text(result: BacktestResult) -> str:
                 True,
                 False,
                 False,
+                True,
                 False,
                 True,
                 True,
@@ -914,6 +1000,7 @@ def format_text(result: BacktestResult) -> str:
                     str(row.threshold),
                     _split_label(row.split),
                     row.asset,
+                    f"{row.horizon_hours:g}",
                     signal_label(row.signal),
                     *_metric_cells(row),
                 )
@@ -929,7 +1016,7 @@ def format_text(result: BacktestResult) -> str:
 
 
 def format_csv(rows: Sequence[MetricRow]) -> str:
-    """Render CSV with the fixed metric columns plus threshold/split."""
+    """Render versioned CSV with metrics plus context columns."""
     buffer = io.StringIO()
     writer = csv.DictWriter(
         buffer, fieldnames=CSV_COLUMNS, lineterminator="\n"
@@ -937,6 +1024,7 @@ def format_csv(rows: Sequence[MetricRow]) -> str:
     writer.writeheader()
     for row in rows:
         data = row.to_dict()
+        data["schema_version"] = BACKTEST_SCHEMA_VERSION
         writer.writerow(
             {
                 key: (
@@ -957,8 +1045,10 @@ def format_csv(rows: Sequence[MetricRow]) -> str:
 def format_json(result: BacktestResult) -> str:
     """Render JSON with metadata, overlap note and fixed row fields."""
     payload: dict[str, Any] = {
+        "schema_version": BACKTEST_SCHEMA_VERSION,
         "step_hours": result.step_hours,
         "horizon_hours": result.horizon_hours,
+        "horizons_hours": list(result.all_horizons()),
         "flat_atr_multiple": result.flat_atr_multiple,
         "score_thresholds": list(result.score_thresholds),
         "since": result.since_date,
@@ -979,6 +1069,36 @@ def _parse_cli_date(value: str) -> date:
         raise argparse.ArgumentTypeError(
             t("bt_err_date", value=value)
         ) from exc
+
+
+def _parse_horizons(value: str) -> tuple[float, ...]:
+    parts = [part.strip() for part in value.split(",") if part.strip()]
+    if not parts:
+        raise argparse.ArgumentTypeError(t("bt_err_horizons_empty"))
+    if len(parts) > MAX_HORIZONS:
+        raise argparse.ArgumentTypeError(
+            t("bt_err_horizons_count", max=MAX_HORIZONS)
+        )
+    values: list[float] = []
+    for part in parts:
+        try:
+            horizon = float(part)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(
+                t("bt_err_horizon_invalid", value=part)
+            ) from exc
+        if not math.isfinite(horizon) or horizon <= 0:
+            raise argparse.ArgumentTypeError(t("bt_err_horizon_positive"))
+        if horizon > MAX_HORIZON_HOURS:
+            raise argparse.ArgumentTypeError(
+                t("bt_err_horizon_max", max=MAX_HORIZON_HOURS)
+            )
+        values.append(horizon)
+    if len(set(values)) != len(values):
+        raise argparse.ArgumentTypeError(t("bt_err_horizons_duplicate"))
+    if any(right <= left for left, right in zip(values, values[1:])):
+        raise argparse.ArgumentTypeError(t("bt_err_horizons_unsorted"))
+    return tuple(values)
 
 
 def _parse_thresholds(value: str) -> tuple[int, ...]:
@@ -1058,9 +1178,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--horizon-hours",
         type=float,
-        default=DEFAULT_HORIZON_HOURS,
+        default=None,
         metavar="H",
         help=t("bt_help_horizon"),
+    )
+    parser.add_argument(
+        "--horizons-hours",
+        type=_parse_horizons,
+        default=None,
+        metavar="H1,H2,...",
+        help=t("bt_help_horizons"),
     )
     parser.add_argument(
         "--format",
@@ -1098,8 +1225,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.step_hours <= 0:
         parser.error(t("bt_err_step"))
-    if args.horizon_hours <= 0:
-        parser.error(t("bt_err_horizon"))
+    if args.horizon_hours is not None and args.horizons_hours is not None:
+        parser.error(t("bt_err_horizons_conflict"))
+    if args.horizons_hours is not None:
+        horizons = args.horizons_hours
+    else:
+        single = (
+            args.horizon_hours
+            if args.horizon_hours is not None
+            else DEFAULT_HORIZON_HOURS
+        )
+        if not math.isfinite(single) or single <= 0:
+            parser.error(t("bt_err_horizon"))
+        if single > MAX_HORIZON_HOURS:
+            parser.error(t("bt_err_horizon_max", max=MAX_HORIZON_HOURS))
+        horizons = (single,)
     if args.flat_atr_multiple < 0:
         parser.error(t("bt_err_flat"))
     if args.since is not None and args.until is not None and args.since > args.until:
@@ -1150,7 +1290,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     result = run_backtest(
         asset_bars,
         step_hours=args.step_hours,
-        horizon_hours=args.horizon_hours,
+        horizon_hours=horizons[0],
+        horizon_hours_list=horizons if len(horizons) > 1 else None,
         flat_atr_multiple=args.flat_atr_multiple,
         score_thresholds=args.score_thresholds,
         since_ts=since_ts,
