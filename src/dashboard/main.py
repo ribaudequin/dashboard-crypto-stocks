@@ -80,6 +80,7 @@ class DashboardApp(App):
         Binding("c", "toggle_layout", "Layout", show=True),
         Binding("w", "reload_watchlist", "Watchlist", show=True),
         Binding("a", "open_watchlist_editor", "Editor", show=True),
+        Binding("e", "export_snapshot", "Export", show=True),
         Binding("/", "open_filter", "Filter", show=True),
         Binding("s", "cycle_sort", "Sort", show=True),
         Binding("q", "quit", "Quit", show=True),
@@ -104,6 +105,7 @@ class DashboardApp(App):
         "toggle_layout": "footer_layout",
         "reload_watchlist": "footer_watchlist",
         "open_watchlist_editor": "footer_editor",
+        "export_snapshot": "footer_export",
         "open_filter": "footer_filter",
         "cycle_sort": "footer_sort",
         "quit": "footer_quit",
@@ -218,6 +220,16 @@ class DashboardApp(App):
         if isinstance(getattr(screen, "focused", None), (Input, Select)):
             return
         opener(action)
+
+    def action_export_snapshot(self) -> None:
+        """Export the current snapshot with 'e' unless an input owns focus."""
+        screen = self.screen
+        exporter = getattr(screen, "export_snapshot", None)
+        if not callable(exporter):
+            return
+        if isinstance(getattr(screen, "focused", None), (Input, Select)):
+            return
+        exporter()
 
     async def _select_portuguese(self) -> None:
         await self.action_set_language(LANGUAGE_PT_PT)

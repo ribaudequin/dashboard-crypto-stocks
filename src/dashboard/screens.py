@@ -36,6 +36,7 @@ from dashboard.markets import (
     market_status,
 )
 from dashboard.service import DashboardService
+from dashboard.snapshot import build_snapshot_rows, export_service_snapshot
 from dashboard.watchlist import AssetSpec, Watchlist, default_watchlist, load_watchlist
 from dashboard.watchlist_editor import WatchlistEditorScreen
 from dashboard.widgets import (
@@ -439,14 +440,41 @@ class DashboardScreen(Screen):
     def _populate_assets(self) -> None:
         quotes = self._service.all_quotes()
         alerted = set(getattr(self._service, "alerted_assets", None) or ())
+        history_getter = getattr(self._service, "get_price_history", None)
+
+        def history_for(key: str) -> Sequence[float]:
+            return history_getter(key) if callable(history_getter) else []
+
+        rows = build_snapshot_rows(
+            self._watchlist(), quotes, history_for, keys=self._cards.keys()
+        )
+        by_key = {row.asset: row for row in rows}
         for key, card in self._cards.items():
-            history = self._service.get_price_history(key)
-            card.update_quote(quotes.get(key), history)
+            row = by_key.get(key)
+            if row is None:
+                card.update_quote(quotes.get(key), history_for(key))
+            else:
+                card.update_quote(row.quote, list(row.history))
             if hasattr(card, "set_class"):
                 card.set_class(key in alerted, "alert")
         self._apply_selection()
         self._maybe_show_alert_toast()
         self._update_detail_view()
+
+    def export_snapshot(self) -> bool:
+        """Export the current snapshot to CSV and JSON under the state dir."""
+        try:
+            paths = export_service_snapshot(self._service, self._watchlist())
+        except OSError as exc:
+            logger.error("Snapshot export failed: %s", exc)
+            self.notify(
+                t("export_failed", error=exc), severity="error", timeout=5
+            )
+            return False
+        self.notify(
+            t("export_saved", csv_path=paths.csv, json_path=paths.json), timeout=4
+        )
+        return True
 
     def _visible_specs(self, specs: Sequence[AssetSpec]) -> list[AssetSpec]:
         """Filter by ticker or name and apply the active sort mode."""

@@ -19,6 +19,14 @@ from dashboard.analysis import (
 from dashboard.config import ASSET_NAMES, ASSET_TICKERS
 from dashboard.i18n import error_reason_label, signal_label, t
 from dashboard.logos import LOGO_LINES, asset_accent, logo_lines
+from dashboard.snapshot import (
+    STATUS_CACHED,
+    STATUS_LIVE,
+    STATUS_OFFLINE,
+    STATUS_STALE,
+    STATUS_UNAVAILABLE,
+    quote_status_key,
+)
 from dashboard.watchlist import AssetSpec, MAX_NAME_LENGTH, MAX_TICKER_LENGTH, currency_symbol
 
 # Sparkline characters from lowest to highest
@@ -201,13 +209,14 @@ def spark_color(prices: list[float]) -> str:
 
 def _status_marker(quote: Optional["Quote"]) -> tuple[str, str, str]:
     """Return (dot, colour, tag) describing a quote's freshness."""
-    if quote is None:
+    status = quote_status_key(quote)
+    if status == STATUS_UNAVAILABLE:
         return "○", COLOR_MUTED, ""
-    if quote.error and quote.price is None:
+    if status == STATUS_OFFLINE:
         return "○", COLOR_OFFLINE, t("status_tag_offline")
-    if quote.error:
+    if status == STATUS_STALE:
         return "◐", COLOR_STALE, t("status_tag_stale")
-    if getattr(quote, "cached", False):
+    if status == STATUS_CACHED:
         return "◐", COLOR_STALE, t("status_tag_cached")
     return "●", COLOR_LIVE, ""
 
@@ -478,17 +487,18 @@ def _quote_status(
     compact: bool = False,
 ) -> tuple[str, str]:
     """Return (status text, colour) for the table, cards and detail."""
-    if quote is None:
+    status = quote_status_key(quote)
+    if status == STATUS_UNAVAILABLE:
         return "—", COLOR_MUTED
     reason = error_reason_label(
         getattr(quote, "error", None), compact=compact
     )
-    if quote.is_offline:
+    if status == STATUS_OFFLINE:
         text = t("status_offline")
         if reason and not compact:
             text += f" · {reason}"
         return text, COLOR_OFFLINE
-    if quote.error:
+    if status == STATUS_STALE:
         age = age_seconds
         if age is None:
             age = _quote_age_seconds(quote, now)
@@ -508,9 +518,9 @@ def _quote_status(
         if reason:
             text += f" · {reason}"
         return text, COLOR_STALE
-    if getattr(quote, "cached", False):
+    if status == STATUS_CACHED:
         return t("status_cached"), COLOR_STALE
-    if quote.is_live:
+    if status == STATUS_LIVE:
         return t("status_live"), COLOR_LIVE
     return "—", COLOR_MUTED
 

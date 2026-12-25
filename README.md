@@ -72,6 +72,7 @@ python -m dashboard
 | `c` | Cycle layout (professional table / compact / icon cards) |
 | `w` | Reload watchlist from TOML |
 | `a` | Open the watchlist editor (edit/add/remove assets) |
+| `e` | Export the current snapshot to CSV and JSON |
 | `Ctrl+P` | Open the command palette, including the watchlist editor (add/edit/remove asset) and language selector |
 | `q` or `Ctrl+C` | Quit |
 
@@ -138,6 +139,12 @@ price_below = 90000
 ```
 
 Rules: asset keys are unique case-insensitively across `crypto`, `stock` and `psi20`; one or more sections may be empty, but all empty is invalid; unknown alert asset references and invalid ticker/name/alert values invalidate the file. Omit `[alerts]` to use the defaults above.
+
+## Snapshot export
+
+Press `e` on the dashboard to export the current watchlist snapshot without API calls. Two files are written atomically (temporary file in the same folder, then replace) and overwritten on each export: `snapshot.csv` and `snapshot.json` under `$XDG_STATE_HOME/dashboard-crypto-stocks/exports/` (default `~/.local/state/dashboard-crypto-stocks/exports/`; a relative `XDG_STATE_HOME` is ignored). Assets without a quote are included with `status=unavailable` and empty numeric fields; live, cached, stale and offline rows keep the same status values used by the dashboard. If a write fails, a notice is shown and the previous file is kept.
+
+Both formats use the same stable English fields in this order: `asset`, `ticker`, `name`, `market`, `price`, `currency`, `change_percent_24h`, `signal` (`buy`/`sell`/`hold`), `score`, `rsi`, `ema_gap_pct`, `macd_histogram_pct`, `volume`, `day_low`, `day_high`, `source`, `updated_at` (UTC ISO 8601), `status`, `cached`. `schema_version` (currently `1`) is the first CSV column and a top-level JSON key. JSON is the lossless, re-importable format. CSV is for spreadsheets only: fields are quoted per RFC 4180 when needed, formula neutralisation applies only to text cells (a leading `'` is added for values starting with `=`, `+`, `-`, `@`, tab, CR, LF or full-width `＝＋－＠`), and numeric cells such as negative percentages stay numeric. Field names stay in English regardless of the UI language.
 
 ## Alerts and notifications
 
@@ -236,6 +243,7 @@ dashboard-crypto-stocks/
 │       ├── logos.py        # 8-bit pixel-art logos + brand accent colours
 │       ├── widgets.py      # Reusable widgets (table rows, asset cards, price format, sparklines)
 │       ├── detail.py       # Full-screen asset detail view (pixel chart + report)
+│       ├── snapshot.py     # Shared snapshot rows and CSV/JSON export
 │       ├── screens.py      # Main dashboard and detail screen layout
 │       └── styles.css      # Neon theme CSS
 └── tests/
@@ -248,6 +256,7 @@ dashboard-crypto-stocks/
     ├── test_watchlist_editor.py # Watchlist editor, TOML writer and save flow tests
     ├── test_markets.py     # Lisbon/US market session tests
     ├── test_service.py     # Service layer tests
+    ├── test_snapshot.py    # Snapshot rows and CSV/JSON export tests
     └── test_widgets.py     # Widget tests (sparkline, formatting)
 ```
 

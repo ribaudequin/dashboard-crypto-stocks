@@ -38,6 +38,7 @@ _CATALOG: dict[str, tuple[str, str]] = {
     "footer_filter": ("Filtrar", "Filter"),
     "footer_sort": ("Ordenar", "Sort"),
     "footer_editor": ("Editor", "Editor"),
+    "footer_export": ("Exportar", "Export"),
     "footer_palette": ("paleta", "palette"),
     # Command palette
     "cmd_add_asset_title": ("Adicionar ativo", "Add asset"),
@@ -652,6 +653,14 @@ _CATALOG: dict[str, tuple[str, str]] = {
     ),
     "wl_confirm_remove_yes": ("Remover", "Remove"),
     "wl_confirm_remove_cancel": ("Cancelar", "Cancel"),
+    "export_saved": (
+        "Snapshot exportado: {csv_path} e {json_path}",
+        "Snapshot exported: {csv_path} and {json_path}",
+    ),
+    "export_failed": (
+        "não foi possível exportar o snapshot: {error}",
+        "could not export the snapshot: {error}",
+    ),
 }
 
 

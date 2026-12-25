@@ -101,4 +101,4 @@ def test_detail_and_selection_bindings():
         assert binding.priority is True
 
     shown = [binding.key for binding in main_module.DashboardApp.BINDINGS if binding.show]
-    assert set(shown) == {"r", "c", "w", "a", "/", "s", "q", "enter", "escape"}
+    assert set(shown) == {"r", "c", "w", "a", "e", "/", "s", "q", "enter", "escape"}
