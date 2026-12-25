@@ -2,19 +2,27 @@
 
 import asyncio
 import time
-from datetime import datetime, timezone
+from datetime import datetime, time as dt_time, timezone
 
 import pytest
 from textual.app import App
 from textual.containers import Vertical
 from textual.widgets import Footer, Static
 
+from dashboard import i18n as i18n_module
 from dashboard import main as main_module
 from dashboard import screens as screens_module
 from dashboard import service as service_module
 from dashboard.alerts import Alert
 from dashboard.analysis import compute_indicators
 from dashboard.models import Quote
+from dashboard.markets import (
+    MARKET_LISBON,
+    MARKET_US,
+    REASON_HOLIDAY,
+    REASON_OPEN,
+    MarketStatus,
+)
 from dashboard.screens import DashboardScreen
 from dashboard.series import Bar
 from dashboard.service import DashboardService, DetailData
@@ -160,14 +168,36 @@ def test_status_countdown_uses_next_refresh_delay():
     assert "próxima atualização em 55s" in screen._status.text
 
 
-@pytest.mark.asyncio
-async def test_closed_market_is_shown_in_section_titles(monkeypatch):
-    """Closed markets add a FECHADO/CLOSED marker to their section title."""
-    monkeypatch.setattr(
-        screens_module,
-        "market_is_open",
-        lambda market, now=None: market == "us",
+def _fake_market_status(market, *, open_=True, early=False, holiday=None):
+    if open_:
+        return MarketStatus(
+            market=market,
+            is_open=True,
+            reason=REASON_OPEN,
+            next_change=datetime(2026, 12, 23, 16, 30, tzinfo=timezone.utc),
+            open_time=dt_time(8, 0) if market == MARKET_LISBON else dt_time(9, 30),
+            close_time=dt_time(13, 5) if early else dt_time(16, 30),
+            early_close=early,
+        )
+    return MarketStatus(
+        market=market,
+        is_open=False,
+        reason=REASON_HOLIDAY if holiday else "outside_hours",
+        next_change=datetime(2026, 12, 28, 8, 0, tzinfo=timezone.utc),
+        open_time=dt_time(8, 0) if market == MARKET_LISBON else dt_time(9, 30),
+        holiday_id=holiday,
     )
+
+
+@pytest.mark.asyncio
+async def test_section_titles_show_open_and_closed_market_status(monkeypatch):
+    """Open sections show close time; closed holidays show FECHADO + name."""
+    def fake_status(market, now=None):
+        if market == MARKET_US:
+            return _fake_market_status(MARKET_US, open_=True)
+        return _fake_market_status(MARKET_LISBON, open_=False, holiday="christmas")
+
+    monkeypatch.setattr(screens_module, "market_status", fake_status)
     service = _FakeService()
     screen = DashboardScreen(service=service)
     app = _HeadlessApp(screen)
@@ -177,9 +207,69 @@ async def test_closed_market_is_shown_in_section_titles(monkeypatch):
         stocks_title = screen.query_one("#stocks-title", Static).renderable.plain
         psi20_title = screen.query_one("#psi20-title", Static).renderable.plain
         assert "AÇÕES · NASDAQ" in stocks_title
+        assert "ABERTO" in stocks_title
+        assert "fecha às 16:30" in stocks_title
         assert "FECHADO" not in stocks_title
         assert "PSI-20 · LISBOA" in psi20_title
-        assert "FECHADO" in psi20_title
+        assert "FECHADO · feriado: Natal" in psi20_title
+
+
+def test_market_status_summary_early_close_and_english():
+    """Early-close and English labels render from the same status object."""
+    status = _fake_market_status(MARKET_LISBON, open_=True, early=True)
+    assert screens_module._market_status_summary(status) == (
+        "ABERTO · fecha às 13:05 (fecho antecipado)"
+    )
+    i18n_module.set_language(i18n_module.LANGUAGE_EN)
+    assert screens_module._market_status_summary(status) == (
+        "OPEN · closes at 13:05 (early close)"
+    )
+    closed = _fake_market_status(MARKET_US, open_=False, holiday="christmas")
+    assert screens_module._market_status_summary(closed) == (
+        "CLOSED · holiday: Christmas"
+    )
+
+
+def test_section_market_status_is_none_when_section_mixes_markets():
+    mixed = [
+        AssetSpec("NVDA", "stock", "NVDA", "NVIDIA"),
+        AssetSpec("CTT.LS", "stock", "CTT", "CTT"),
+    ]
+    assert screens_module._section_market_status(mixed) is None
+    pure = [AssetSpec("NVDA", "stock", "NVDA", "NVIDIA")]
+    assert screens_module._section_market_status(pure).market == MARKET_US
+    assert screens_module._section_market_status([]) is None
+
+
+@pytest.mark.asyncio
+async def test_tick_updates_market_status_without_refresh(monkeypatch):
+    """A market change between cycles updates the title on the 1 s tick."""
+    state = {"us_open": True}
+
+    def fake_status(market, now=None):
+        if market == MARKET_US:
+            if state["us_open"]:
+                return _fake_market_status(MARKET_US, open_=True)
+            return _fake_market_status(
+                MARKET_US, open_=False, holiday="christmas"
+            )
+        return _fake_market_status(MARKET_LISBON, open_=True)
+
+    monkeypatch.setattr(screens_module, "market_status", fake_status)
+    service = _FakeService()
+    screen = DashboardScreen(service=service)
+    app = _HeadlessApp(screen)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        title = lambda: screen.query_one("#stocks-title", Static).renderable.plain
+        assert "ABERTO" in title()
+
+        state["us_open"] = False
+        screen._tick()
+        await pilot.pause()
+        assert "FECHADO · feriado: Natal" in title()
+        assert service.refresh_calls == 0
 
 
 @pytest.mark.asyncio

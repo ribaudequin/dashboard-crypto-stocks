@@ -24,7 +24,13 @@ from dashboard.config import (
 from dashboard.detail import build_detail_screen
 from dashboard.i18n import t
 from dashboard.logos import asset_accent
-from dashboard.markets import market_for_symbol, market_is_open
+from dashboard.markets import (
+    REASON_HOLIDAY,
+    MarketStatus,
+    holiday_name_key,
+    market_for_symbol,
+    market_status,
+)
 from dashboard.service import DashboardService
 from dashboard.watchlist import AssetSpec, Watchlist, default_watchlist, load_watchlist
 from dashboard.widgets import (
@@ -62,29 +68,55 @@ LAYOUT_NOTIFICATION_KEYS = {
 logger = logging.getLogger(__name__)
 
 
+def _market_status_summary(status: MarketStatus) -> str:
+    """Localized one-line market state: open/closed, time and reason."""
+    if status.is_open:
+        text = t("market_open")
+        if status.close_time is not None:
+            text += " · " + t(
+                "market_closes_at", time=status.close_time.strftime("%H:%M")
+            )
+        if status.early_close:
+            text += t("market_early_close_suffix")
+        return text
+    if status.reason == REASON_HOLIDAY and status.holiday_id:
+        name = t(holiday_name_key(status.market, status.holiday_id))
+        return t("market_closed") + " · " + t("market_holiday", name=name)
+    text = t("market_closed")
+    if status.next_change is not None:
+        text += " · " + t(
+            "market_opens_at", time=status.open_time.strftime("%H:%M")
+        )
+    return text
+
+
 def _section_title(
     label: str,
     accent: str,
     count: int,
     *,
     plain: bool = False,
-    closed: bool = False,
+    market: Optional[MarketStatus] = None,
 ) -> Text:
     title = Text()
     if not plain:
         title.append("▰▰ ", style=accent)
     title.append(label, style=f"bold {accent}")
     title.append("   " + t("assets_count", count=count), style=COLOR_MUTED)
-    if closed:
-        title.append("   ·   " + t("market_closed"), style=COLOR_WARN)
+    if market is not None:
+        color = COLOR_UP if market.is_open else COLOR_WARN
+        title.append("   ·   " + _market_status_summary(market), style=color)
     return title
 
 
-def _market_closed(specs: Sequence[AssetSpec]) -> bool:
-    now = datetime.now(timezone.utc)
-    return any(
-        not market_is_open(market_for_symbol(spec.key), now) for spec in specs
-    )
+def _section_market_status(specs: Sequence[AssetSpec]) -> Optional[MarketStatus]:
+    """Market status for a section; None when it mixes more than one market."""
+    if not specs:
+        return None
+    markets = {market_for_symbol(spec.key) for spec in specs}
+    if len(markets) != 1:
+        return None
+    return market_status(markets.pop(), datetime.now(timezone.utc))
 
 
 def _back_text() -> Text:
@@ -142,6 +174,7 @@ class DashboardScreen(Screen):
         self._detail_body: Optional[Static] = None
         self._detail_open = False
         self._detail_period = DETAIL_DEFAULT_PERIOD
+        self._last_market_sig: Optional[tuple] = None
         self.selected_key: Optional[str] = None
 
     def _watchlist(self) -> Watchlist:
@@ -174,7 +207,7 @@ class DashboardScreen(Screen):
                     COLOR_STOCKS,
                     len(watchlist.stocks),
                     plain=True,
-                    closed=_market_closed(watchlist.stocks),
+                    market=_section_market_status(watchlist.stocks),
                 ),
                 classes="section-title",
                 id="stocks-title",
@@ -186,7 +219,7 @@ class DashboardScreen(Screen):
                     COLOR_PSI20,
                     len(watchlist.psi20),
                     plain=True,
-                    closed=_market_closed(watchlist.psi20),
+                    market=_section_market_status(watchlist.psi20),
                 ),
                 classes="section-title",
                 id="psi20-title",
@@ -258,6 +291,22 @@ class DashboardScreen(Screen):
     def _tick(self) -> None:
         self._update_clock()
         self._update_status()
+        self._update_market_status_if_changed()
+
+    def _market_signature(self) -> tuple:
+        watchlist = self._watchlist()
+        return (
+            _section_market_status(watchlist.stocks),
+            _section_market_status(watchlist.psi20),
+        )
+
+    def _update_market_status_if_changed(self) -> None:
+        """Refresh section titles when a market opens or closes between cycles."""
+        signature = self._market_signature()
+        if signature == self._last_market_sig:
+            return
+        self._last_market_sig = signature
+        self._update_mode_texts()
 
     def _columns(self, width: Optional[int] = None) -> int:
         """Number of compact card columns for the terminal width."""
@@ -493,7 +542,7 @@ class DashboardScreen(Screen):
                 COLOR_STOCKS,
                 len(watchlist.stocks),
                 plain=plain,
-                closed=_market_closed(watchlist.stocks),
+                market=_section_market_status(watchlist.stocks),
             )
         )
         psi20_title = self.query_one("#psi20-title", Static)
@@ -503,7 +552,7 @@ class DashboardScreen(Screen):
                 COLOR_PSI20,
                 len(watchlist.psi20),
                 plain=plain,
-                closed=_market_closed(watchlist.psi20),
+                market=_section_market_status(watchlist.psi20),
             )
         )
 
