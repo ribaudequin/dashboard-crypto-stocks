@@ -1,5 +1,8 @@
 """Tests for dashboard widgets (sparkline, formatting)."""
 
+from datetime import datetime, timedelta, timezone
+
+from dashboard import i18n
 from dashboard.models import Quote
 from dashboard.watchlist import currency_symbol
 from dashboard.widgets import (
@@ -129,7 +132,8 @@ def test_cached_quote_after_failed_refresh_is_shown_stale():
         error="API down",
         cached=True,
     )
-    assert _quote_status(quote)[0] == "antigo"
+    assert _quote_status(quote)[0].startswith("antigo")
+    assert "rede" in _quote_status(quote)[0]
     assert _status_marker(quote)[2] == " antigo"
 
     cached_only = Quote(
@@ -144,6 +148,57 @@ def test_cached_quote_after_failed_refresh_is_shown_stale():
     )
     assert _quote_status(cached_only)[0] == "cache"
     assert _status_marker(cached_only)[2] == " cache"
+
+
+def test_failed_quote_status_shows_age_and_reason_in_pt_and_en():
+    now = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+    quote = Quote(
+        symbol="BTC",
+        name="Bitcoin",
+        price=49000.0,
+        change_24h=1.0,
+        change_percent_24h=1.0,
+        updated_at=now - timedelta(minutes=12),
+        source="coingecko",
+        error="Timeout: read timed out",
+        cached=True,
+    )
+    assert _quote_status(quote, now=now)[0] == (
+        "antigo · falha há 12 min · tempo esgotado"
+    )
+    i18n.set_language(i18n.LANGUAGE_EN)
+    try:
+        assert _quote_status(quote, now=now)[0] == (
+            "stale · failed 12 min ago · timeout"
+        )
+        assert _quote_status(
+            quote, age_seconds=3 * 86400, now=now
+        )[0].startswith("stale · failed 3 d ago")
+    finally:
+        i18n.set_language(i18n.LANGUAGE_PT_PT)
+
+
+def test_compact_table_status_fits_status_column_pt_and_en():
+    now = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+    quote = Quote(
+        symbol="BTC",
+        name="Bitcoin",
+        price=49000.0,
+        change_24h=1.0,
+        change_percent_24h=1.0,
+        updated_at=now - timedelta(minutes=12),
+        source="coingecko",
+        error="Rate limited (429)",
+        cached=True,
+    )
+    assert _quote_status(quote, now=now, compact=True)[0] == "!12m limite"
+    i18n.set_language(i18n.LANGUAGE_EN)
+    try:
+        assert _quote_status(quote, now=now, compact=True)[0] == "!12m limit"
+        quote.error = "Request error: connection reset"
+        assert _quote_status(quote, now=now, compact=True)[0] == "!12m network"
+    finally:
+        i18n.set_language(i18n.LANGUAGE_PT_PT)
 
 
 def test_currency_symbol_uses_euro_only_for_ls_symbols():

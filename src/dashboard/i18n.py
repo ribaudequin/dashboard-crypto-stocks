@@ -138,6 +138,27 @@ _CATALOG: dict[str, tuple[str, str]] = {
     "status_tag_offline": (" offline", " offline"),
     "status_tag_stale": (" antigo", " stale"),
     "status_tag_cached": (" cache", " cached"),
+    "status_stale_failed": (
+        "antigo · falha há {age}",
+        "stale · failed {age} ago",
+    ),
+    "status_failed_compact": ("!{age} {reason}", "!{age} {reason}"),
+    "age_minutes": ("{count} min", "{count} min"),
+    "age_hours": ("{count} h", "{count} h"),
+    "age_days": ("{count} d", "{count} d"),
+    "age_short_minutes": ("{count}m", "{count}m"),
+    "age_short_hours": ("{count}h", "{count}h"),
+    "age_short_days": ("{count}d", "{count}d"),
+    "error_timeout": ("tempo esgotado", "timeout"),
+    "error_rate_limit": ("limite de pedidos", "rate limit"),
+    "error_auth": ("autenticação", "auth"),
+    "error_network": ("rede", "network"),
+    "error_parse": ("dados inválidos", "invalid data"),
+    "error_timeout_short": ("tempo", "timeout"),
+    "error_rate_limit_short": ("limite", "limit"),
+    "error_auth_short": ("auth", "auth"),
+    "error_network_short": ("rede", "network"),
+    "error_parse_short": ("dados", "parse"),
     "market_closed": ("FECHADO", "CLOSED"),
     "market_open": ("ABERTO", "OPEN"),
     "market_closes_at": ("fecha às {time}", "closes at {time}"),
@@ -612,6 +633,42 @@ def translate(_key: str, **values: object) -> str:
 
 t = translate
 _language = detect_system_language()
+
+
+ERROR_REASON_KEYS = ("timeout", "rate_limit", "auth", "network", "parse")
+
+
+def error_reason_key(error: Optional[str]) -> Optional[str]:
+    """Map a technical error string to a short reason key, or None."""
+    if not error:
+        return None
+    text = str(error).strip().lower()
+    if text in ERROR_REASON_KEYS:
+        return text
+    if "timeout" in text or "timed out" in text:
+        return "timeout"
+    if "429" in text or "rate limit" in text or "rate_limit" in text:
+        return "rate_limit"
+    if "401" in text or "unauthor" in text or "auth" in text:
+        return "auth"
+    if (
+        "parse" in text
+        or "json" in text
+        or "invalid" in text
+        or "no price" in text
+        or "no data" in text
+    ):
+        return "parse"
+    return "network"
+
+
+def error_reason_label(error: Optional[str], *, compact: bool = False) -> str:
+    """Return the localized short reason for a quote error, or an empty string."""
+    key = error_reason_key(error)
+    if key is None:
+        return ""
+    suffix = "_short" if compact else ""
+    return t(f"error_{key}{suffix}")
 
 
 def signal_label(label: str) -> str:

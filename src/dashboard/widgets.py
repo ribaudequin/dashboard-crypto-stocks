@@ -1,7 +1,7 @@
 """Reusable widgets and formatting helpers for the dashboard UI."""
 
 import math
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from rich.text import Text
@@ -17,7 +17,7 @@ from dashboard.analysis import (
     technical_signal,
 )
 from dashboard.config import ASSET_NAMES, ASSET_TICKERS
-from dashboard.i18n import signal_label, t
+from dashboard.i18n import error_reason_label, signal_label, t
 from dashboard.logos import LOGO_LINES, asset_accent, logo_lines
 from dashboard.watchlist import AssetSpec, MAX_NAME_LENGTH, MAX_TICKER_LENGTH, currency_symbol
 
@@ -322,18 +322,18 @@ def build_card_text(
 
 # Professional table mode (default): one plain-text line per asset, no logos
 PRO_COLUMN_WIDTHS = {
-    "asset": 17,
-    "price": 12,
-    "percent": 8,
-    "signal": 7,
+    "asset": 16,
+    "price": 11,
+    "percent": 7,
+    "signal": 6,
     "rsi": 5,
-    "ema": 8,
+    "ema": 7,
     "macd": 8,
     "vol": 7,
     "spark": 14,
     "source": 9,
     "updated": 8,
-    "status": 7,
+    "status": 12,
 }
 _PRO_HEADER_KEYS = {
     "asset": "header_asset",
@@ -449,14 +449,65 @@ def _append_cell(
     line.append((padding + plain) if align == "right" else (plain + padding), style=style)
 
 
-def _quote_status(quote) -> tuple[str, str]:
-    """Return (status word, colour) for the professional table."""
+def _quote_age_seconds(quote, now: Optional[datetime] = None) -> Optional[float]:
+    updated = getattr(quote, "updated_at", None)
+    if not isinstance(updated, datetime):
+        return None
+    if updated.tzinfo is None:
+        updated = updated.replace(tzinfo=timezone.utc)
+    reference = now if now is not None else datetime.now(timezone.utc)
+    return max(0.0, (reference - updated).total_seconds())
+
+
+def _format_age(seconds: float, *, compact: bool = False) -> str:
+    prefix = "age_short" if compact else "age"
+    minutes = max(0, int(seconds // 60))
+    if minutes < 60:
+        return t(f"{prefix}_minutes", count=minutes)
+    hours = minutes // 60
+    if hours < 24:
+        return t(f"{prefix}_hours", count=hours)
+    return t(f"{prefix}_days", count=hours // 24)
+
+
+def _quote_status(
+    quote,
+    *,
+    age_seconds: Optional[float] = None,
+    now: Optional[datetime] = None,
+    compact: bool = False,
+) -> tuple[str, str]:
+    """Return (status text, colour) for the table, cards and detail."""
     if quote is None:
         return "—", COLOR_MUTED
+    reason = error_reason_label(
+        getattr(quote, "error", None), compact=compact
+    )
     if quote.is_offline:
-        return t("status_offline"), COLOR_OFFLINE
+        text = t("status_offline")
+        if reason and not compact:
+            text += f" · {reason}"
+        return text, COLOR_OFFLINE
     if quote.error:
-        return t("status_stale"), COLOR_STALE
+        age = age_seconds
+        if age is None:
+            age = _quote_age_seconds(quote, now)
+        if compact:
+            age_text = (
+                _format_age(age, compact=True) if age is not None else ""
+            )
+            if age_text and reason:
+                text = t("status_failed_compact", age=age_text, reason=reason)
+            else:
+                text = reason or age_text or t("status_stale")
+            return text, COLOR_STALE
+        if age is None:
+            text = t("status_stale")
+        else:
+            text = t("status_stale_failed", age=_format_age(age))
+        if reason:
+            text += f" · {reason}"
+        return text, COLOR_STALE
     if getattr(quote, "cached", False):
         return t("status_cached"), COLOR_STALE
     if quote.is_live:
@@ -580,7 +631,7 @@ def build_table_row(
             updated = quote.updated_at if quote is not None else None
             _append_cell(row, format_updated_at(updated), width, "right", COLOR_MUTED)
         elif column == "status":
-            text, color = _quote_status(quote)
+            text, color = _quote_status(quote, compact=True)
             _append_cell(row, text, width, "right", color)
     return row
 

@@ -6,7 +6,7 @@ import json
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Sequence
 
@@ -14,6 +14,7 @@ from dashboard.alerts import Alert, AlertEngine, AlertState
 from dashboard.analysis import IndicatorSet, compute_indicators
 from dashboard.api.coingecko import fetch_crypto_quotes
 from dashboard.api.yfinance import fetch_stock_quotes
+from dashboard.i18n import error_reason_key
 from dashboard.config import (
     BACKOFF_BASE_SECONDS,
     CIRCUIT_BREAKER_RESET_SECONDS,
@@ -84,6 +85,7 @@ class DetailData:
     bars: list[Bar]
     indicators: IndicatorSet
     period: int = DETAIL_DEFAULT_PERIOD
+    last_successful_age_seconds: Optional[float] = None
 
 
 def _source_for_spec(spec: Optional[AssetSpec]) -> str:
@@ -761,6 +763,7 @@ class DashboardService:
             return db_bars
 
         # Failure: keep last known price if we have one, but record error state.
+        error_key = error_reason_key(quote.error)
         if existing is not None and existing.quote is not None:
             existing.quote = Quote(
                 symbol=existing.quote.symbol,
@@ -770,7 +773,7 @@ class DashboardService:
                 change_percent_24h=existing.quote.change_percent_24h,
                 updated_at=existing.quote.updated_at,
                 source=existing.quote.source,
-                error=quote.error,
+                error=error_key,
                 volume=existing.quote.volume,
                 day_high=existing.quote.day_high,
                 day_low=existing.quote.day_low,
@@ -784,12 +787,12 @@ class DashboardService:
                 existing.consecutive_failures,
             )
         elif existing is not None:
-            existing.quote = quote
+            existing.quote = replace(quote, error=error_key)
             existing.consecutive_failures += 1
             logger.warning("Asset %s failed: %s", key, quote.error)
         else:
             self._state.assets[key] = AssetState(
-                quote=quote,
+                quote=replace(quote, error=error_key),
                 last_successful_update=None,
                 consecutive_failures=1,
                 bars=[],
@@ -841,12 +844,22 @@ class DashboardService:
         for bar in self.get_bars(key):
             by_ts[bar.ts] = bar
         merged = sorted(by_ts.values(), key=lambda bar: bar.ts)[-period:]
+        state = self._state.assets.get(key)
+        last_successful = (
+            state.last_successful_update if state is not None else None
+        )
+        age_seconds = (
+            max(0.0, time.monotonic() - last_successful)
+            if last_successful is not None
+            else None
+        )
         return DetailData(
             spec=spec,
             quote=self.get_quote(key),
             bars=merged,
             indicators=compute_indicators(merged),
             period=period,
+            last_successful_age_seconds=age_seconds,
         )
 
     def is_cycle_in_progress(self) -> bool:

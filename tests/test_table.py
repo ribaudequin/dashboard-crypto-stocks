@@ -1,8 +1,9 @@
 """Tests for the professional table layout (default view)."""
 
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
+from dashboard import i18n
 from dashboard.analysis import ema_gap_percent
 from dashboard.logos import asset_accent
 from dashboard.models import Quote
@@ -274,6 +275,35 @@ def test_pro_row_missing_data_shows_dashes_and_status():
     assert "offline" in plain
     assert "COMPRA" not in plain and "VENDA" not in plain and "MANTER" not in plain
     assert PRO_COLUMN_WIDTHS["status"] >= len("offline")
+
+
+def test_table_failed_quote_shows_age_and_reason_pt_and_en():
+    """Failed quotes show compact age and reason in the table status column."""
+    quote = Quote(
+        symbol="BTC",
+        name="Bitcoin",
+        price=49000.0,
+        change_24h=1.0,
+        change_percent_24h=1.0,
+        updated_at=datetime.now(timezone.utc) - timedelta(minutes=12),
+        source="coingecko",
+        error="Timeout: HTTPSConnectionPool secret detail",
+        cached=True,
+    )
+    columns = PRO_FULL_COLUMNS
+    widths = pro_column_widths(columns, 116)
+    pt_row = build_table_row("bitcoin", quote, [], columns, widths).plain
+    assert "!12m tempo" in pt_row
+    assert "HTTPSConnectionPool" not in pt_row
+    assert len(pt_row) == 116
+    i18n.set_language(i18n.LANGUAGE_EN)
+    try:
+        en_row = build_table_row("bitcoin", quote, [], columns, widths).plain
+        assert "!12m timeout" in en_row
+        assert "HTTPSConnectionPool" not in en_row
+        assert len(en_row) == 116
+    finally:
+        i18n.set_language(i18n.LANGUAGE_PT_PT)
 
 
 def test_header_includes_ema_gap_column():

@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 
+from dashboard import i18n
 from dashboard.analysis import (
     SIGNAL_BUY,
     SIGNAL_HOLD,
@@ -306,6 +307,39 @@ def test_detail_missing_data_and_empty_asset_show_dashes():
     assert "Bollinger méd" in plain and "superior" in plain and "inferior" in plain
     assert "ATR%" in plain and "Vol. 24h" in plain
     assert "não é aconselhamento financeiro" in plain
+
+    failed_data = _data(
+        quote=Quote(
+            symbol="BTC",
+            name="Bitcoin",
+            price=159.0,
+            change_24h=5.0,
+            change_percent_24h=3.25,
+            updated_at=UPDATED,
+            source="coingecko",
+            error="Timeout: HTTPSConnectionPool secret detail",
+            cached=True,
+        ),
+        closes=[1.0, 2.0, 3.0, 4.0, 5.0],
+    )
+    failed_data = DetailData(
+        spec=failed_data.spec,
+        quote=failed_data.quote,
+        bars=failed_data.bars,
+        indicators=failed_data.indicators,
+        period=failed_data.period,
+        last_successful_age_seconds=720.0,
+    )
+    pt_text = build_detail_screen(failed_data, 118, 39).plain
+    assert "antigo · falha há 12 min · tempo esgotado" in pt_text
+    assert "HTTPSConnectionPool" not in pt_text
+    i18n.set_language(i18n.LANGUAGE_EN)
+    try:
+        en_text = build_detail_screen(failed_data, 118, 39).plain
+        assert "stale · failed 12 min ago · timeout" in en_text
+        assert "HTTPSConnectionPool" not in en_text
+    finally:
+        i18n.set_language(i18n.LANGUAGE_PT_PT)
 
     empty = DetailData(
         spec=None,

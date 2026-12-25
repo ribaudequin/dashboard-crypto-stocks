@@ -122,6 +122,25 @@ def test_saved_language_overrides_system_locale(tmp_path, monkeypatch):
     assert i18n.configure_language(settings) == "en"
 
 
+def test_error_reason_key_maps_technical_errors():
+    assert i18n.error_reason_key(None) is None
+    assert i18n.error_reason_key("timeout") == "timeout"
+    assert i18n.error_reason_key("Timeout: read timed out") == "timeout"
+    assert i18n.error_reason_key("Rate limited (429) — retry after 60s") == "rate_limit"
+    assert i18n.error_reason_key("Unauthorized — crumb/cookies") == "auth"
+    assert i18n.error_reason_key("Request error: connection reset") == "network"
+    assert i18n.error_reason_key("Parse error: bad JSON") == "parse"
+    assert i18n.error_reason_key("No price data returned") == "parse"
+    assert i18n.error_reason_key("unexpected internal detail") == "network"
+    i18n.set_language(i18n.LANGUAGE_PT_PT)
+    assert i18n.error_reason_label("Rate limited (429)") == "limite de pedidos"
+    i18n.set_language(i18n.LANGUAGE_EN)
+    try:
+        assert i18n.error_reason_label("Rate limited (429)") == "rate limit"
+    finally:
+        i18n.set_language(i18n.LANGUAGE_PT_PT)
+
+
 def test_english_tui_detail_notifications_and_backtest():
     i18n.set_language("en")
     try:

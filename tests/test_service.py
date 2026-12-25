@@ -103,7 +103,7 @@ def test_update_asset_keeps_last_known_value_on_failure():
     assert q.volume == 1_200_000_000.0
     assert q.day_high == 51000.0
     assert q.day_low == 47000.0
-    assert q.error == "API error"
+    assert q.error == "network"
     assert service._state.assets["bitcoin"].consecutive_failures == 1
     # Failure must not add or replace bars.
     assert len(service.get_bars("bitcoin")) == 1
@@ -117,8 +117,44 @@ def test_update_asset_no_previous_value_on_failure():
 
     q = service.get_quote("bitcoin")
     assert q.price is None
-    assert q.error == "API error"
+    assert q.error == "network"
     assert service.get_bars("bitcoin") == []
+
+
+def test_update_asset_maps_technical_errors_to_reason_keys():
+    service = DashboardService()
+    live = _make_quote("BTC", 50000.0, 100.0)
+    service._update_asset("bitcoin", live)
+    cases = {
+        "Timeout: read timed out": "timeout",
+        "Rate limited (429) — retry after 60s": "rate_limit",
+        "Unauthorized — Yahoo requires authentication": "auth",
+        "Parse error: bad JSON": "parse",
+        "Request error: connection reset": "network",
+    }
+    for technical, expected in cases.items():
+        service._update_asset("bitcoin", _failed_quote(technical))
+        assert service.get_quote("bitcoin").error == expected
+        assert service.get_quote("bitcoin").price == 50000.0
+
+
+def test_get_detail_data_reports_last_successful_age():
+    service = DashboardService()
+    service._update_asset("bitcoin", _make_quote("BTC", 50000.0, 100.0))
+    state = service._state.assets["bitcoin"]
+    state.last_successful_update = time.monotonic() - 720.0
+    detail = service.get_detail_data("bitcoin")
+    assert detail.last_successful_age_seconds is not None
+    assert 720.0 <= detail.last_successful_age_seconds < 721.0
+    missing = service.get_detail_data("unknown")
+    assert missing.last_successful_age_seconds is None
+    # A cached/startup quote on first failure keeps no monotonic success time.
+    other = DashboardService()
+    cached = _make_quote("ETH", 3000.0, 10.0, cached=True)
+    other._update_asset("ethereum", cached)
+    other._update_asset("ethereum", _failed_quote("Timeout: slow"))
+    assert other.get_quote("ethereum").error == "timeout"
+    assert other.get_detail_data("ethereum").last_successful_age_seconds is None
 
 
 @pytest.mark.asyncio

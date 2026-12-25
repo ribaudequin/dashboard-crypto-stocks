@@ -56,6 +56,7 @@ class _DetailContext:
     indicators: Any
     closes: list[float]
     period: int
+    last_successful_age_seconds: Optional[float] = None
 
 
 def _dash_price(value: Optional[float], currency: str) -> str:
@@ -86,6 +87,12 @@ def _detail_context(data) -> _DetailContext:
     bars = list(getattr(data, "bars", ()) or ())[-DETAIL_MAX_BARS:]
     indicators = getattr(data, "indicators", None)
     raw_period = getattr(data, "period", DETAIL_DEFAULT_PERIOD)
+    raw_age = getattr(data, "last_successful_age_seconds", None)
+    age_seconds = (
+        float(raw_age)
+        if isinstance(raw_age, (int, float)) and math.isfinite(float(raw_age))
+        else None
+    )
     try:
         period = max(1, int(raw_period))
     except (TypeError, ValueError):
@@ -116,6 +123,7 @@ def _detail_context(data) -> _DetailContext:
         indicators=indicators,
         closes=closes,
         period=period,
+        last_successful_age_seconds=age_seconds,
     )
 
 
@@ -203,7 +211,9 @@ def _build_detail_header(ctx: _DetailContext, width: int) -> list[Text]:
     source_label = "—"
     if quote is not None and quote.source:
         source_label = PRO_SOURCE_LABELS.get(quote.source, quote.source)
-    status_text, status_color = _quote_status(quote)
+    status_text, status_color = _quote_status(
+        quote, age_seconds=ctx.last_successful_age_seconds
+    )
     updated_text = format_updated_at(quote.updated_at if quote is not None else None)
     line2.append(source_label, style=COLOR_MUTED)
     line2.append(" · ", style=COLOR_MUTED)
@@ -523,7 +533,9 @@ def _build_detail_report(
     source_label = "—"
     if quote is not None and quote.source:
         source_label = PRO_SOURCE_LABELS.get(quote.source, quote.source)
-    status_text, status_color = _quote_status(quote)
+    status_text, status_color = _quote_status(
+        quote, age_seconds=ctx.last_successful_age_seconds
+    )
     updated_text = format_updated_at(quote.updated_at if quote is not None else None)
     volume_label = t("volume_24h" if ctx.is_crypto else "volume_day")
     range_label = t("range_24h" if ctx.is_crypto else "range_day")
