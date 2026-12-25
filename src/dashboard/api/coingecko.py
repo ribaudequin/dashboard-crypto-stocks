@@ -1,6 +1,7 @@
 """CoinGecko API client — batched single call for all crypto quotes and 7d history."""
 
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Optional, Sequence
 
@@ -10,6 +11,12 @@ from dashboard.models import Quote, finite_floats, to_finite_float
 from dashboard.series import SOURCE_INTERVALS, PricePoint, PriceSeries
 
 logger = logging.getLogger(__name__)
+
+
+def coingecko_headers() -> Optional[dict[str, str]]:
+    """Return the optional CoinGecko demo API key header from the environment."""
+    api_key = os.environ.get("COINGECKO_API_KEY", "").strip()
+    return {"x-cg-demo-api-key": api_key} if api_key else None
 
 
 def _error_quote(crypto_id: str, error: str) -> Quote:
@@ -64,7 +71,9 @@ async def fetch_crypto_quotes(
     }
 
     try:
-        data = await client.get_json("/coins/markets", params=params)
+        data = await client.get_json(
+            "/coins/markets", params=params, headers=coingecko_headers()
+        )
     except CircuitBreakerOpenError as exc:
         logger.error("CoinGecko circuit breaker open: %s", exc)
         return _error_quotes(requested_ids, str(exc)), {}

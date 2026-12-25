@@ -14,3 +14,12 @@ def _default_test_language(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     i18n.set_language(i18n.LANGUAGE_PT_PT)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _default_test_market_hours(monkeypatch):
+    """Keep service tests independent of the real market clock."""
+    from dashboard import service as service_module
+
+    monkeypatch.setattr(service_module, "market_is_open", lambda market, now=None: True)
+    yield

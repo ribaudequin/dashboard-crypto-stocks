@@ -353,6 +353,166 @@ def test_quote_is_live_stale_offline():
     assert stale.is_live is False
     assert stale.is_stale is True
 
+    cached = _make_quote("BTC", 50000.0, 1.0, cached=True)
+    assert cached.is_live is False
+    assert cached.is_stale is True
+    assert cached.is_offline is False
+
+
+@pytest.mark.asyncio
+async def test_start_loads_cached_quotes_and_first_cycle_replaces_them(
+    monkeypatch, tmp_path
+):
+    """Cached SQLite quotes appear at startup; the first live fetch replaces them."""
+    store = HistoryStore(tmp_path / "history.db")
+    store.open()
+    old_quote = _make_quote(
+        "BTC",
+        49000.0,
+        1.0,
+        source="coingecko",
+        updated_at=datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
+    )
+    store.save_latest_quotes({"bitcoin": old_quote}, 1000)
+    monkeypatch.setattr(service_module, "open_default_store", lambda: store)
+
+    async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
+        return {"bitcoin": _make_quote("BTC", 50000.0, 2.0, source="coingecko")}, {}
+
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
+        return {}, {}
+
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+    watchlist = _watchlist_with(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),)
+    )
+    svc = DashboardService(watchlist=watchlist)
+    await svc.start()
+    try:
+        cached = svc.get_quote("bitcoin")
+        assert cached.price == 49000.0
+        assert cached.cached is True
+        assert cached.is_stale is True
+
+        await svc.refresh_all()
+        live = svc.get_quote("bitcoin")
+        assert live.price == 50000.0
+        assert live.cached is False
+        assert live.is_live is True
+        saved = store.load_latest_quotes(["bitcoin"])["bitcoin"]
+        assert saved.price == 50000.0
+    finally:
+        await svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_startup_cached_quote_uses_watchlist_name(monkeypatch, tmp_path):
+    """Cached quotes get the current watchlist ticker and name at startup."""
+    store = HistoryStore(tmp_path / "history.db")
+    store.open()
+    old_quote = _make_quote(
+        "OLD",
+        49000.0,
+        1.0,
+        name="Old Name",
+        source="coingecko",
+    )
+    store.save_latest_quotes({"bitcoin": old_quote}, 1000)
+    monkeypatch.setattr(service_module, "open_default_store", lambda: store)
+    watchlist = _watchlist_with(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin Renamed"),)
+    )
+    svc = DashboardService(watchlist=watchlist)
+    await svc.start()
+    try:
+        cached = svc.get_quote("bitcoin")
+        assert cached.cached is True
+        assert cached.symbol == "BTC"
+        assert cached.name == "Bitcoin Renamed"
+    finally:
+        await svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_closed_market_error_quote_without_price_is_not_refetched(monkeypatch):
+    """A closed market with only an error quote does not call Yahoo again."""
+    monkeypatch.setattr(
+        service_module, "market_is_open", lambda market, now=None: False
+    )
+    calls = []
+
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
+        calls.append(list(symbols))
+        return {}, {}
+
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+    watchlist = _watchlist_with(
+        stocks=(AssetSpec("NVDA", "stock", "NVDA", "NVIDIA"),)
+    )
+    svc = DashboardService(watchlist=watchlist)
+    svc._update_asset(
+        "NVDA",
+        Quote(
+            symbol="NVDA",
+            name="NVIDIA",
+            price=None,
+            change_24h=None,
+            change_percent_24h=None,
+            updated_at=None,
+            source="yfinance",
+            error="timeout",
+        ),
+    )
+
+    await svc.refresh_all()
+    await svc.refresh_all()
+
+    assert calls == []
+    assert svc.get_quote("NVDA").error == "timeout"
+
+
+@pytest.mark.asyncio
+async def test_closed_market_skips_stock_fetch_once_quotes_exist(monkeypatch):
+    """Stock calls stop while a market is closed; reopen resumes fetching."""
+    open_markets = {"us": True, "lisbon": True}
+    monkeypatch.setattr(
+        service_module,
+        "market_is_open",
+        lambda market, now=None: open_markets[market],
+    )
+    calls = []
+
+    async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
+        return {}, {}
+
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
+        calls.append(list(symbols))
+        return {symbol: _make_quote(symbol, 100.0, 1.0) for symbol in symbols}, {}
+
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+    watchlist = _watchlist_with(
+        stocks=(AssetSpec("NVDA", "stock", "NVDA", "NVIDIA"),),
+        psi20=(AssetSpec("CTT.LS", "stock", "CTT", "CTT"),),
+    )
+    svc = DashboardService(watchlist=watchlist)
+
+    await svc.refresh_all()
+    assert calls == [["NVDA", "CTT.LS"]]
+
+    open_markets["lisbon"] = False
+    await svc.refresh_all()
+    assert calls[-1] == ["NVDA"]
+
+    open_markets["us"] = False
+    await svc.refresh_all()
+    assert len(calls) == 2
+
+    open_markets["lisbon"] = True
+    await svc.refresh_all()
+    assert calls[-1] == ["CTT.LS"]
+
 
 @pytest.mark.asyncio
 async def test_refresh_all_uses_active_watchlist_and_copies_metadata(monkeypatch):

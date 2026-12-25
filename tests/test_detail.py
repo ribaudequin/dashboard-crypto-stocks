@@ -211,6 +211,29 @@ def test_detail_uses_euro_for_psi20_stock():
     assert "$" not in plain
 
 
+def test_detail_keeps_low_pharol_price_precise():
+    spec = AssetSpec("PHR.LS", "stock", "PHR", "Pharol")
+    quote = _quote(
+        "PHR",
+        "Pharol",
+        0.0964,
+        source="yfinance",
+        change_24h=0.001,
+        change_percent_24h=1.05,
+        volume=1000.0,
+        day_high=0.0980,
+        day_low=0.0950,
+    )
+    closes = [0.094 + i * 0.00004 for i in range(60)]
+    text = build_detail_screen(
+        _data(spec=spec, quote=quote, closes=closes, ohlc=True), 118, 39
+    )
+    _assert_fits(text, 118, 39)
+    plain = text.plain
+    assert "€0.0964" in plain
+    assert "€0.10" not in plain
+
+
 def test_detail_stock_uses_source_labels_and_ohlc_mode():
     spec = AssetSpec("NVDA", "stock", "NVDA", "NVIDIA")
     quote = _quote("NVDA", "NVIDIA", 200.0, source="yfinance")

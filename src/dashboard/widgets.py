@@ -49,7 +49,8 @@ SIGNAL_COLORS = {
 def format_price(price: Optional[float], currency: str = "$") -> str:
     if price is None:
         return t("not_available")
-    return f"{currency}{price:,.2f}"
+    decimals = 4 if 0.0 < abs(price) < 0.10 else 2
+    return f"{currency}{price:,.{decimals}f}"
 
 
 def format_change(change: Optional[float], percent: Optional[float]) -> str:
@@ -205,6 +206,8 @@ def _status_marker(quote: Optional["Quote"]) -> tuple[str, str, str]:
         return "○", COLOR_OFFLINE, t("status_tag_offline")
     if quote.error:
         return "◐", COLOR_STALE, t("status_tag_stale")
+    if getattr(quote, "cached", False):
+        return "◐", COLOR_STALE, t("status_tag_cached")
     return "●", COLOR_LIVE, ""
 
 
@@ -451,8 +454,10 @@ def _quote_status(quote) -> tuple[str, str]:
         return "—", COLOR_MUTED
     if quote.is_offline:
         return t("status_offline"), COLOR_OFFLINE
-    if quote.is_stale:
+    if quote.error:
         return t("status_stale"), COLOR_STALE
+    if getattr(quote, "cached", False):
+        return t("status_cached"), COLOR_STALE
     if quote.is_live:
         return t("status_live"), COLOR_LIVE
     return "—", COLOR_MUTED

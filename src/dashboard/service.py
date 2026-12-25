@@ -23,6 +23,7 @@ from dashboard.config import (
     MAX_RETRIES,
     YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS,
 )
+from dashboard.markets import market_for_symbol, market_is_open
 from dashboard.models import Quote
 from dashboard.notifications import format_summary, send_desktop
 from dashboard.series import (
@@ -93,6 +94,10 @@ def _load_bars_sync(store: HistoryStore, keys: Sequence[str]) -> dict[str, list[
     return {key: store.recent_bars(key, MAX_PRICE_HISTORY) for key in keys}
 
 
+def _load_quotes_sync(store: HistoryStore, keys: Sequence[str]) -> dict[str, Quote]:
+    return store.load_latest_quotes(keys)
+
+
 def _read_seed_due_sync(
     store: HistoryStore, keys: Sequence[str], cycle_ts: int
 ) -> dict[str, bool]:
@@ -121,6 +126,7 @@ def _persist_cycle_sync(
         cycle_ts,
         alerts=alerts,
         alert_states=alert_states,
+        quotes=results,
     )
     for key, marker in seed_markers.items():
         store.set_meta(f"seeded:{key}", json.dumps(marker, sort_keys=True))
@@ -214,6 +220,7 @@ class DashboardService:
             volume=quote.volume,
             day_high=quote.day_high,
             day_low=quote.day_low,
+            cached=quote.cached,
         )
 
     async def start(self) -> None:
@@ -249,6 +256,7 @@ class DashboardService:
                 self._persistence_error_logged = True
             else:
                 await self._load_startup_bars()
+                await self._load_startup_quotes()
                 await self._run_db(_prune_sync, int(time.time()))
 
     async def stop(self) -> None:
@@ -319,6 +327,26 @@ class DashboardService:
             else:
                 existing.bars = list(bars)
 
+    async def _load_startup_quotes(self, keys: Optional[Sequence[str]] = None) -> None:
+        if self._history_store is None:
+            return
+        specs_by_key = {spec.key: spec for spec in self._watchlist.all_specs()}
+        if keys is None:
+            keys = list(specs_by_key)
+        keys = list(keys)
+        if not keys:
+            return
+        loaded = await self._run_db(_load_quotes_sync, keys)
+        if loaded is _NO_STORE:
+            return
+        for key, quote in loaded.items():
+            quote = self._apply_spec_metadata(specs_by_key.get(key), quote)
+            existing = self._state.assets.get(key)
+            if existing is None:
+                self._state.assets[key] = AssetState(quote=quote)
+            else:
+                existing.quote = quote
+
     async def _seed_due_map(self, keys: Sequence[str], cycle_ts: int) -> dict[str, bool]:
         if not keys:
             return {}
@@ -364,7 +392,15 @@ class DashboardService:
         cycle_ts = int(cycle_now.timestamp())
 
         crypto_keys = [spec.key for spec in watchlist.crypto]
-        stock_keys = [spec.key for spec in watchlist.stocks + watchlist.psi20]
+        stock_keys = []
+        for spec in watchlist.stocks + watchlist.psi20:
+            key = spec.key
+            if market_is_open(market_for_symbol(key), cycle_now):
+                stock_keys.append(key)
+                continue
+            if self.get_quote(key) is None:
+                # First fetch for a closed market still gets its last close.
+                stock_keys.append(key)
         crypto_due = await self._seed_due_map(crypto_keys, cycle_ts)
         stock_due = await self._seed_due_map(stock_keys, cycle_ts)
         due_by_key = {**crypto_due, **stock_due}
@@ -608,6 +644,12 @@ class DashboardService:
                 done = self._cycle_done
             await done.wait()
         await self._load_startup_bars(missing_bars)
+        missing_quotes = [
+            spec.key
+            for spec in watchlist.all_specs()
+            if self.get_quote(spec.key) is None
+        ]
+        await self._load_startup_quotes(missing_quotes)
         await self.refresh_all()
 
     def _update_asset(
@@ -693,6 +735,7 @@ class DashboardService:
                 volume=existing.quote.volume,
                 day_high=existing.quote.day_high,
                 day_low=existing.quote.day_low,
+                cached=existing.quote.cached,
             )
             existing.consecutive_failures += 1
             logger.warning(

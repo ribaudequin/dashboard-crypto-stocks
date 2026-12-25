@@ -1,7 +1,10 @@
 """Tests for dashboard widgets (sparkline, formatting)."""
 
+from dashboard.models import Quote
 from dashboard.watchlist import currency_symbol
 from dashboard.widgets import (
+    _quote_status,
+    _status_marker,
     render_sparkline,
     sparkline_style,
     format_price,
@@ -95,6 +98,45 @@ def test_format_price_with_euro_currency():
     """Currency symbol can be overridden for Lisbon stocks."""
     assert format_price(5.54, "€") == "€5.54"
     assert format_price(None, "€") == "N/D"
+
+
+def test_format_price_keeps_precision_below_ten_cents():
+    """Low prices use four decimals so Pharol is not rounded to €0.10."""
+    assert format_price(0.0964, "€") == "€0.0964"
+    assert format_price(0.0999, "$") == "$0.0999"
+    assert format_price(0.10, "€") == "€0.10"
+    assert format_price(0.0, "€") == "€0.00"
+    assert format_price(0.5, "€") == "€0.50"
+
+
+def test_cached_quote_after_failed_refresh_is_shown_stale():
+    """A cached quote whose live refresh failed shows stale/antigo, not cache."""
+    quote = Quote(
+        symbol="BTC",
+        name="Bitcoin",
+        price=49000.0,
+        change_24h=1.0,
+        change_percent_24h=1.0,
+        updated_at=None,
+        source="coingecko",
+        error="API down",
+        cached=True,
+    )
+    assert _quote_status(quote)[0] == "antigo"
+    assert _status_marker(quote)[2] == " antigo"
+
+    cached_only = Quote(
+        symbol="BTC",
+        name="Bitcoin",
+        price=49000.0,
+        change_24h=1.0,
+        change_percent_24h=1.0,
+        updated_at=None,
+        source="coingecko",
+        cached=True,
+    )
+    assert _quote_status(cached_only)[0] == "cache"
+    assert _status_marker(cached_only)[2] == " cache"
 
 
 def test_currency_symbol_uses_euro_only_for_ls_symbols():

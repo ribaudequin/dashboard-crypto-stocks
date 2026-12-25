@@ -37,6 +37,7 @@ from dashboard.analysis import (
     atr_percent,
     technical_signal,
 )
+from dashboard.api.coingecko import coingecko_headers
 from dashboard.config import (
     COINGECKO_BASE_URL,
     COINGECKO_VS_CURRENCY,
@@ -633,6 +634,7 @@ def _fetch_coingecko_points(
             "from": int(since_ts),
             "to": int(until_ts),
         },
+        headers=coingecko_headers(),
         timeout=30,
     )
     response.raise_for_status()

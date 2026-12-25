@@ -23,7 +23,7 @@ from dashboard.watchlist import AlertRules, AssetAlertRule
 NOW = 1_700_000_000
 
 
-def _quote(price=100.0, change_pct=0.0, *, symbol="BTC", error=None):
+def _quote(price=100.0, change_pct=0.0, *, symbol="BTC", error=None, cached=False):
     return Quote(
         symbol=symbol,
         name=symbol,
@@ -33,6 +33,7 @@ def _quote(price=100.0, change_pct=0.0, *, symbol="BTC", error=None):
         updated_at=datetime.now(timezone.utc),
         source="coingecko",
         error=error,
+        cached=cached,
     )
 
 
@@ -160,6 +161,23 @@ def test_price_alert_uses_euro_for_psi20_asset():
     )
     assert _kinds(result) == {KIND_PRICE_ABOVE}
     assert result.alerts[0].message == "CTT: preço €5.54 acima de €5.00"
+
+
+def test_price_alert_keeps_low_pharol_price_precise():
+    rules = _rules(
+        asset_rules=(AssetAlertRule("PHR.LS", price_below=0.10),)
+    )
+    result = evaluate(
+        "PHR.LS",
+        _quote(price=0.0964, symbol="PHR"),
+        [],
+        _prev(NOW),
+        {},
+        rules,
+        NOW,
+    )
+    assert _kinds(result) == {KIND_PRICE_BELOW}
+    assert result.alerts[0].message == "PHR: preço €0.0964 abaixo de €0.10"
 
 
 def test_asset_rule_lookup_is_case_insensitive_and_scoped_to_asset():
@@ -485,6 +503,17 @@ def test_stale_or_missing_quote_is_skipped_without_state():
     )
     assert stale.alerts == []
     assert stale.states == []
+    cached = evaluate(
+        "bitcoin",
+        _quote(change_pct=10.0, cached=True),
+        [],
+        _prev(NOW),
+        prior,
+        rules,
+        NOW,
+    )
+    assert cached.alerts == []
+    assert cached.states == []
     assert evaluate(
         "bitcoin", None, [], _prev(NOW), prior, rules, NOW
     ).states == []

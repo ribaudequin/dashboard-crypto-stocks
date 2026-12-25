@@ -7,17 +7,18 @@ import sqlite3
 import tempfile
 import threading
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from dashboard.alerts import Alert, AlertState
 from dashboard.config import APP_DIR_NAME, default_history_path
+from dashboard.models import Quote
 from dashboard.series import SOURCE_INTERVALS, Bar
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 HISTORY_RETENTION_DAYS = 30
 PRUNE_INTERVAL_SECONDS = 24 * 3600
 SEED_REFRESH_INTERVAL_SECONDS = 3600
@@ -73,6 +74,20 @@ CREATE TABLE IF NOT EXISTS alert_state (
     last_fired_ts INTEGER,
     last_sign INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (asset, kind)
+);
+CREATE TABLE IF NOT EXISTS latest_quotes (
+    asset TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    name TEXT NOT NULL,
+    price REAL NOT NULL,
+    change_24h REAL,
+    change_percent_24h REAL,
+    updated_at REAL,
+    volume REAL,
+    day_high REAL,
+    day_low REAL,
+    saved_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_prices_asset_ts ON prices(asset, ts);
 CREATE INDEX IF NOT EXISTS idx_bars_asset_ts ON bars(asset, ts);
@@ -305,6 +320,112 @@ class HistoryStore:
                 self._upsert_snapshots_locked(conn, snapshots)
 
     @staticmethod
+    def _upsert_latest_quotes_locked(
+        conn: sqlite3.Connection, quotes: Mapping[str, Any], saved_at: int
+    ) -> None:
+        for asset, quote in quotes.items():
+            if getattr(quote, "error", None) is not None:
+                continue
+            price = getattr(quote, "price", None)
+            if (
+                isinstance(price, bool)
+                or not isinstance(price, (int, float))
+                or not math.isfinite(float(price))
+            ):
+                continue
+            updated_at = getattr(quote, "updated_at", None)
+            updated_ts = (
+                updated_at.timestamp() if isinstance(updated_at, datetime) else None
+            )
+            conn.execute(
+                """
+                INSERT INTO latest_quotes(
+                    asset, source, symbol, name, price, change_24h,
+                    change_percent_24h, updated_at, volume, day_high,
+                    day_low, saved_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(asset) DO UPDATE SET
+                    source = excluded.source,
+                    symbol = excluded.symbol,
+                    name = excluded.name,
+                    price = excluded.price,
+                    change_24h = excluded.change_24h,
+                    change_percent_24h = excluded.change_percent_24h,
+                    updated_at = excluded.updated_at,
+                    volume = excluded.volume,
+                    day_high = excluded.day_high,
+                    day_low = excluded.day_low,
+                    saved_at = excluded.saved_at
+                """,
+                (
+                    asset,
+                    getattr(quote, "source", None) or "coingecko",
+                    getattr(quote, "symbol", None) or asset.upper(),
+                    getattr(quote, "name", None) or asset,
+                    float(price),
+                    getattr(quote, "change_24h", None),
+                    getattr(quote, "change_percent_24h", None),
+                    updated_ts,
+                    getattr(quote, "volume", None),
+                    getattr(quote, "day_high", None),
+                    getattr(quote, "day_low", None),
+                    int(saved_at),
+                ),
+            )
+
+    def save_latest_quotes(
+        self, quotes: Mapping[str, Any], saved_at: int | float | datetime
+    ) -> None:
+        """Store the latest valid quote per asset for fast startup display."""
+        ts = _epoch_seconds(saved_at)
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                self._upsert_latest_quotes_locked(conn, quotes, ts)
+
+    def load_latest_quotes(self, assets: Sequence[str]) -> dict[str, Quote]:
+        """Load cached quotes (marked cached=True) for the requested assets."""
+        keys = list(assets)
+        if not keys:
+            return {}
+        with self._lock:
+            conn = self._connection()
+            placeholders = ", ".join("?" for _ in keys)
+            rows = conn.execute(
+                f"""
+                SELECT asset, source, symbol, name, price, change_24h,
+                       change_percent_24h, updated_at, volume, day_high, day_low
+                FROM latest_quotes
+                WHERE asset IN ({placeholders})
+                """,  # noqa: S608 - placeholders only
+                keys,
+            ).fetchall()
+        result: dict[str, Quote] = {}
+        for row in rows:
+            updated_ts = row["updated_at"]
+            updated_at = (
+                datetime.fromtimestamp(updated_ts, tz=timezone.utc)
+                if updated_ts is not None
+                else None
+            )
+            result[row["asset"]] = Quote(
+                symbol=row["symbol"],
+                name=row["name"],
+                price=row["price"],
+                change_24h=row["change_24h"],
+                change_percent_24h=row["change_percent_24h"],
+                updated_at=updated_at,
+                source=row["source"],
+                error=None,
+                volume=row["volume"],
+                day_high=row["day_high"],
+                day_low=row["day_low"],
+                cached=True,
+            )
+        return result
+
+    @staticmethod
     def _upsert_alerts_locked(
         conn: sqlite3.Connection, alerts: Sequence[Alert]
     ) -> None:
@@ -487,8 +608,9 @@ class HistoryStore:
         *,
         alerts: Sequence[Any] = (),
         alert_states: Sequence[Any] = (),
+        quotes: Optional[Mapping[str, Any]] = None,
     ) -> None:
-        """Persist one cycle's prices, bars, snapshots, alerts and states.
+        """Persist one cycle's prices, bars, snapshots, alerts, states and quotes.
 
         `bars` may be explicit BarRecord rows or an asset mapping (source is
         inferred from results when possible). `snapshots` may be explicit
@@ -548,6 +670,7 @@ class HistoryStore:
                 self._upsert_snapshots_locked(conn, snapshot_records)
                 self._upsert_alerts_locked(conn, alerts)
                 self._upsert_alert_states_locked(conn, alert_states)
+                self._upsert_latest_quotes_locked(conn, quotes or {}, cycle_ts)
 
     def latest_snapshot_before(
         self, asset: str, ts: int

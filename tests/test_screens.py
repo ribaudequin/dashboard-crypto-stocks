@@ -161,6 +161,28 @@ def test_status_countdown_uses_next_refresh_delay():
 
 
 @pytest.mark.asyncio
+async def test_closed_market_is_shown_in_section_titles(monkeypatch):
+    """Closed markets add a FECHADO/CLOSED marker to their section title."""
+    monkeypatch.setattr(
+        screens_module,
+        "market_is_open",
+        lambda market, now=None: market == "us",
+    )
+    service = _FakeService()
+    screen = DashboardScreen(service=service)
+    app = _HeadlessApp(screen)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        stocks_title = screen.query_one("#stocks-title", Static).renderable.plain
+        psi20_title = screen.query_one("#psi20-title", Static).renderable.plain
+        assert "AÇÕES · NASDAQ" in stocks_title
+        assert "FECHADO" not in stocks_title
+        assert "PSI-20 · LISBOA" in psi20_title
+        assert "FECHADO" in psi20_title
+
+
+@pytest.mark.asyncio
 async def test_request_rebuild_serialises_overlapping_requests():
     """Overlapping rebuild requests run one at a time."""
     screen = DashboardScreen(service=object())

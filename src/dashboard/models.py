@@ -51,14 +51,15 @@ class Quote:
     volume: Optional[float] = None
     day_high: Optional[float] = None
     day_low: Optional[float] = None
+    cached: bool = False
 
     @property
     def is_live(self) -> bool:
-        return self.price is not None and self.error is None
+        return self.price is not None and self.error is None and not self.cached
 
     @property
     def is_stale(self) -> bool:
-        return self.price is not None and self.error is not None
+        return self.price is not None and (self.error is not None or self.cached)
 
     @property
     def is_offline(self) -> bool:

@@ -31,6 +31,7 @@ from dashboard.widgets import (
     _quote_status,
     change_color,
     format_percent_only,
+    format_price,
     format_updated_at,
     format_volume,
 )
@@ -59,7 +60,7 @@ class _DetailContext:
 def _dash_price(value: Optional[float], currency: str) -> str:
     if value is None or not math.isfinite(value):
         return "—"
-    return f"{currency}{value:,.2f}"
+    return format_price(value, currency)
 
 
 def _signed_number(value: Optional[float]) -> str:

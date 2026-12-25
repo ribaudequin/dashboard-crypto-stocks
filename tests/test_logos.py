@@ -72,6 +72,21 @@ def test_build_card_text_uses_euro_for_psi20_stock():
     assert "$5.54" not in lines[1]
 
 
+def test_build_card_text_keeps_low_pharol_price_precise():
+    quote = Quote(
+        symbol="PHR",
+        name="Pharol",
+        price=0.0964,
+        change_24h=0.001,
+        change_percent_24h=1.05,
+        updated_at=datetime.now(timezone.utc),
+        source="yfinance",
+    )
+    lines = build_card_text("phr.ls", quote, [0.09, 0.095, 0.0964]).plain.splitlines()
+    assert "€0.0964" in lines[1]
+    assert "€0.10" not in lines[1]
+
+
 def test_build_card_text_without_quote():
     """Missing quote shows N/D and an em-dash instead of crashing."""
     lines = build_card_text("amd", None, []).plain.splitlines()

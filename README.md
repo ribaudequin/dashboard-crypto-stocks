@@ -6,19 +6,21 @@ A visually striking terminal (TUI) dashboard showing live prices for a configura
 
 - **Configurable watchlist:** edit a TOML file to choose assets, order, display tickers and names; missing file uses built-in defaults (Bitcoin, Ethereum, Solana, Zcash; AMD, ANT, NVDA, TSLA, META, SPCX, AAPL, IBM, GOOGL; CTT, Galp, Pharol, REN, EDP)
 - **PSI-20 section:** the five Lisbon-listed stocks (CTT, Galp, Pharol, REN, EDP) appear in their own PSI-20 section below the US stocks, with 8-bit pixel-art logos and Yahoo Finance symbols `CTT.LS`, `GALP.LS`, `PHR.LS`, `RENE.LS`, `EDP.LS`; prices for `.LS` symbols are shown in euros (`€`) in tables, cards, detail view and alerts
-- **Cryptocurrencies:** via CoinGecko, free, no API key
+- **Cryptocurrencies:** via CoinGecko, free, no API key required; an optional free CoinGecko Demo API key is read from `COINGECKO_API_KEY`
 - **Stocks:** via Yahoo Finance, free, no API key
 - **Neon trading-floor UI:** dark theme, brand-coloured assets, 8-bit pixel-art logos (half-block characters), sparkline mini-charts, live clock and refresh countdown
 - **Three layouts, cycled with `c`:**
   - **Professional table (default):** no icons or logos — one dense line per asset filling the full terminal width (extra space shared by columns), with a coloured bar, coloured ticker/name, right-aligned values, price, 24h %, signal, RSI, EMA gap % (EMA 9 vs EMA 21), sparkline, source, updated time and status (columns adapt to terminal width); at 136+ columns it also shows MACD histogram % and volume
   - **Compact cards:** 3 columns when wide enough, short cards with accent bar (scrolls when the list is taller than the terminal)
   - **Icon cards:** 2 columns, tall rounded cards with 8-bit pixel logos
-- **Real sparkline history:** 7 days for crypto (one batched CoinGecko `/coins/markets` call with `sparkline=true`) and 5 days for stocks (Yahoo `range=5d&interval=15m`), loaded on the first refresh and refreshed about every 60 s
+- **Real sparkline history:** 7 days for crypto (one batched CoinGecko `/coins/markets` call with `sparkline=true`) and 5 days for stocks (Yahoo `range=5d&interval=15m`), seeded on first refresh and refreshed hourly while quotes refresh about every 60 s
 - **Technical signal:** each card shows ▲ COMPRA / ▼ VENDA / ■ MANTER from a composite score (RSI 14, EMA 9 vs 21, momentum, trend) on the price history — informational only, not financial advice
 - **Full-screen asset detail view:** select an asset with Up/Down or j/k and press Enter, or click it once with the mouse, to replace the dashboard with a full-screen view: pixel logo, header with price/24h/signal/status, a large Braille line/area chart from up to 60 canonical closes with price labels, baseline and time labels, and a full report with signal reasons, RSI/EMA/MACD/Bollinger/ATR, source-aware volume and range, session data, data quality and a "not financial advice" note; Esc or a click on the back bar returns to the dashboard
 - **Offline signal backtest CLI:** measures the composite signal on stored canonical bars with hit rate/Wilson 95% CI, forward returns, max adverse excursion, 70/30 threshold sweep and text/CSV/JSON output; no network by default
 - **Alerts:** evaluated once per refresh cycle (price thresholds, 24h % change, RSI high/low, signal change, EMA 9/21 cross) with edge-triggering and per-rule cooldown persisted in SQLite; alerted rows/cards are highlighted and one summary desktop notification is sent via `notify-send` when available
 - **Auto-refresh:** waits a random 0–30 s before the first fetch (avoids synchronized starts when two instances share a connection), then refreshes about every 60 s with ±5 s per-cycle jitter, respecting free API rate limits (sequential, batched calls)
+- **Cached startup quotes:** the last valid quote per asset is saved in SQLite and shown at startup marked `cache`/`cached`, then replaced by the first live fetch
+- **Market sessions:** stock calls pause outside Lisbon (`.LS`) and US regular weekday sessions, on market holidays and after early closes; closed sections show `FECHADO`/`CLOSED` while crypto keeps refreshing
 - **Graceful degradation:** last known value kept when an API fails; per-asset error state
 - **European Portuguese and English:** follows the system locale (`pt*` → PT-PT, otherwise English) or a saved manual choice made with `Ctrl+P`; TUI labels, notifications and backtest text follow the selected language
 - **Non-blocking:** network I/O runs outside the Textual event loop — UI never freezes
@@ -69,7 +71,11 @@ python -m dashboard
 | `Ctrl+P` | Open the command palette, including the language selector |
 | `q` or `Ctrl+C` | Quit |
 
-The dashboard waits a random 0–30 seconds before its first automatic fetch, then auto-refreshes about every 60 seconds (60 s ± 5 s jitter). Press `r` to force an immediate refresh.
+The dashboard waits a random 0–30 seconds before its first automatic fetch, then auto-refreshes about every 60 seconds (60 s ± 5 s jitter). Press `r` to force an immediate refresh. Quotes cached in SQLite from the previous run are shown immediately with a `cache`/`cached` status and the current watchlist ticker/name; each cached quote is replaced by the first live fetch once its market is open, and shows `antigo`/`stale` if that refresh fails. Prices below 0.10 show four decimal places (for example `€0.0964` for Pharol) instead of rounding to `€0.10`.
+
+Stock polling follows regular weekday sessions plus holidays and early closes: PSI-20 `.LS` symbols 08:00–16:30 `Europe/Lisbon`; other stocks 09:30–16:00 `America/New_York`. US markets are closed on New Year's Day, MLK Day, Washington's Birthday, Good Friday, Memorial Day, Juneteenth, Independence Day, Labor Day, Thanksgiving and Christmas (with weekend observance rules) and close at 13:00 ET on the day after Thanksgiving, July 3 and Christmas Eve when those dates are weekdays and not already full holidays. Euronext Lisbon is closed on New Year's Day, Good Friday, Easter Monday, Freedom Day (25 Apr), Labour Day, Corpus Christi, Portugal Day (10 Jun), Assumption (15 Aug), Republic Day (5 Oct), All Saints' Day (1 Nov), Restoration of Independence (1 Dec), Immaculate Conception (8 Dec) and Christmas Day, and closes at 13:05 local time on Christmas Eve and New Year's Eve. Outside those hours a closed market pauses Yahoo calls and its section title shows `FECHADO` (`CLOSED` in English); if a closed market has no quote yet, it is fetched once to show its last close. Crypto always refreshes.
+
+CoinGecko works without a key. To use a free CoinGecko Demo API key, set `COINGECKO_API_KEY` in the environment; it is sent as the `x-cg-demo-api-key` header for quotes, history and backtest backfill.
 
 ### Language
 
@@ -132,7 +138,7 @@ Alerts run inside the service after each successful refresh cycle (never from th
 | `ema_cross` | EMA 9 crosses above/below EMA 21 (zero/missing gap keeps the last sign) |
 
 - The first cycle with no previous snapshot, or with one older than `baseline_max_age_hours`, is a baseline cycle: state is saved but no alerts fire. A restart within 24 h resumes from the stored snapshot. Set `first_cycle_baseline = false` to evaluate the very first cycle.
-- Cooldown is per `(asset, rule)` (`cooldown_minutes`), persisted in SQLite (`alerts` / `alert_state` tables, schema v2), and survives restarts. If the database cannot be opened, the same state is kept in memory for the session.
+- Cooldown is per `(asset, rule)` (`cooldown_minutes`), persisted in SQLite (`alerts` / `alert_state` tables, schema v3), and survives restarts. If the database cannot be opened, the same state is kept in memory for the session.
 - One summary notification per alerting cycle is sent with `notify-send` (title `Dashboard: N alert(s)` in English or `Painel: N alerta(s)` in Portuguese, body up to 5 lines). If `notify-send` is missing or fails, the dashboard continues normally.
 - In the UI, alerted rows/cards get an amber highlight, cleared on the next cycle without alerts, and a toast is shown once per alerting cycle.
 
@@ -198,6 +204,7 @@ dashboard-crypto-stocks/
 │       ├── main.py         # Textual App bootstrap
 │       ├── config.py       # Centralised configuration and default metadata
 │       ├── i18n.py         # PT-PT/English translations and saved language choice
+│       ├── markets.py      # Lisbon and US market session helpers
 │       ├── watchlist.py    # TOML watchlist loading, validation, display metadata
 │       ├── models.py       # Data models for quotes
 │       ├── api/
@@ -207,7 +214,7 @@ dashboard-crypto-stocks/
 │       ├── service.py      # Refresh orchestration, cache, alerts cycle, SQLite history
 │       ├── alerts.py       # Post-cycle alert rules, cooldown and state
 │       ├── notifications.py # One notify-send desktop summary per alerting cycle
-│       ├── storage.py      # SQLite history store (prices, bars, snapshots, alerts)
+│       ├── storage.py      # SQLite history store (prices, bars, snapshots, alerts, latest quotes)
 │       ├── series.py       # Canonical price series and bar resampling
 │       ├── analysis.py     # Technical signal and indicators (RSI, EMA, MACD, Bollinger, ATR)
 │       ├── backtest.py     # Offline signal backtest CLI (canonical bars, sweep, metrics)
@@ -218,18 +225,19 @@ dashboard-crypto-stocks/
 │       └── styles.css      # Neon theme CSS
 └── tests/
     ├── __init__.py
-    ├── conftest.py         # Deterministic PT-PT test locale/config
+    ├── conftest.py         # Deterministic PT-PT locale/config and open test market sessions
     ├── test_backtest.py    # Offline backtest algorithm, metrics and CLI tests
     ├── test_detail.py      # Full-screen asset detail view tests
     ├── test_i18n.py        # Language detection, PT-PT/EN output and Ctrl+P tests
+    ├── test_markets.py     # Lisbon/US market session tests
     ├── test_service.py     # Service layer tests
     └── test_widgets.py     # Widget tests (sparkline, formatting)
 ```
 
 ## Rate Limits
 
-- **CoinGecko:** single batched call for all configured cryptos per refresh cycle
-- **Yahoo Finance:** configured symbols fetched sequentially with a delay between each (none after the last)
+- **CoinGecko:** single batched call for all configured cryptos per refresh cycle; optional Demo key via `COINGECKO_API_KEY` for higher limits; sparkline history only when the hourly seed is due
+- **Yahoo Finance:** configured symbols fetched sequentially with a delay between each (none after the last); calls pause for markets outside their regular weekday sessions
 - **Refresh cycle:** first fetch after a random 0–30 s startup delay; subsequent cycles wait 60 s ± 5 s after the previous cycle ends; manual `r` refresh is immediate (a refresh trigger is skipped while another cycle is running)
 
 ## Testing

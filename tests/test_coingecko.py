@@ -13,9 +13,11 @@ class FakeClient:
         self.data = data
         self.error = error
         self.calls = []
+        self.headers = []
 
-    async def get_json(self, path, params=None):
+    async def get_json(self, path, params=None, headers=None):
         self.calls.append((path, params))
+        self.headers.append(headers)
         if self.error:
             raise self.error
         return self.data
@@ -219,6 +221,19 @@ async def test_fetch_crypto_quotes_empty_ids_skips_request():
     assert client.calls == []
     assert quotes == {}
     assert histories == {}
+
+
+@pytest.mark.asyncio
+async def test_fetch_crypto_quotes_sends_optional_demo_api_key_header(monkeypatch):
+    monkeypatch.setenv("COINGECKO_API_KEY", " demo-key ")
+    client = FakeClient(_markets_payload())
+    await fetch_crypto_quotes(client, ids=["bitcoin"])
+    assert client.headers[0] == {"x-cg-demo-api-key": "demo-key"}
+
+    monkeypatch.delenv("COINGECKO_API_KEY", raising=False)
+    client = FakeClient(_markets_payload())
+    await fetch_crypto_quotes(client, ids=["bitcoin"])
+    assert client.headers[0] is None
 
 
 @pytest.mark.asyncio

@@ -2,11 +2,13 @@
 
 import json
 import sqlite3
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
 
 from dashboard.alerts import Alert, AlertState
+from dashboard.models import Quote
 from dashboard.series import Bar
 from dashboard.storage import (
     SCHEMA_VERSION,
@@ -54,8 +56,8 @@ def test_schema_version_tables_pragmas_and_close_idempotent(store):
     version = conn.execute(
         "SELECT value FROM meta WHERE key = 'schema_version'"
     ).fetchone()
-    assert SCHEMA_VERSION == 2
-    assert version["value"] == "2"
+    assert SCHEMA_VERSION == 3
+    assert version["value"] == "3"
     tables = {
         row["name"]
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
@@ -67,6 +69,7 @@ def test_schema_version_tables_pragmas_and_close_idempotent(store):
         "meta",
         "alerts",
         "alert_state",
+        "latest_quotes",
     } <= tables
     indexes = {
         row["name"]
@@ -144,6 +147,58 @@ def test_bars_upsert_conflict_recent_and_range(store):
     ).fetchone()
     assert row["interval_seconds"] == 900
     assert row["source"] == "yfinance"
+
+
+def _quote(symbol="BTC", name="Bitcoin", price=50000.0, **overrides):
+    data = dict(
+        symbol=symbol,
+        name=name,
+        price=price,
+        change_24h=100.0,
+        change_percent_24h=2.0,
+        updated_at=datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
+        source="coingecko",
+        error=None,
+        volume=1234.0,
+        day_high=51000.0,
+        day_low=49000.0,
+    )
+    data.update(overrides)
+    return Quote(**data)
+
+
+def test_latest_quotes_roundtrip_and_record_cycle_updates_cache(store):
+    store.save_latest_quotes({"bitcoin": _quote()}, 1000)
+    loaded = store.load_latest_quotes(["bitcoin", "missing"])
+    assert set(loaded) == {"bitcoin"}
+    cached = loaded["bitcoin"]
+    assert cached.price == 50000.0
+    assert cached.updated_at == datetime(2026, 1,2,3,4,5, tzinfo=timezone.utc)
+    assert cached.cached is True
+    assert cached.is_live is False and cached.is_stale is True
+    assert store.load_latest_quotes([]) == {}
+
+    # Invalid/error quotes do not replace a valid cached price.
+    store.save_latest_quotes(
+        {"bitcoin": _quote(price=None, error="API error")}, 2000
+    )
+    assert store.load_latest_quotes(["bitcoin"])["bitcoin"].price == 50000.0
+
+    # Quotes with an error are ignored even when a price is present.
+    store.save_latest_quotes(
+        {"bitcoin": _quote(price=1.0, error="timeout")}, 2500
+    )
+    assert store.load_latest_quotes(["bitcoin"])["bitcoin"].price == 50000.0
+
+    store.record_cycle(
+        {"bitcoin": _quote(price=51000.0)},
+        [],
+        [],
+        {},
+        3000,
+        quotes={"bitcoin": _quote(price=51000.0)},
+    )
+    assert store.load_latest_quotes(["bitcoin"])["bitcoin"].price == 51000.0
 
 
 def test_snapshots_upsert_conflict_and_strict_latest_before(store):
@@ -374,7 +429,7 @@ VALUES('bitcoin', 100, 'COMPRA', 2, 50000.0, 55.0, 1.2);
 """
 
 
-def test_migrates_v1_database_to_v2_preserving_data(tmp_path):
+def test_migrates_v1_database_to_latest_schema_preserving_data(tmp_path):
     path = tmp_path / "v1.db"
     conn = sqlite3.connect(str(path))
     conn.executescript(_V1_SCHEMA)
@@ -387,14 +442,14 @@ def test_migrates_v1_database_to_v2_preserving_data(tmp_path):
         version = store._conn.execute(
             "SELECT value FROM meta WHERE key = 'schema_version'"
         ).fetchone()
-        assert version["value"] == "2"
+        assert version["value"] == str(SCHEMA_VERSION) == "3"
         tables = {
             row["name"]
             for row in store._conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
             )
         }
-        assert {"alerts", "alert_state"} <= tables
+        assert {"alerts", "alert_state", "latest_quotes"} <= tables
         indexes = {
             row["name"]
             for row in store._conn.execute(

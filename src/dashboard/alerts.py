@@ -14,6 +14,7 @@ from dashboard.analysis import compute_indicators
 from dashboard.i18n import signal_label, t
 from dashboard.series import Bar
 from dashboard.watchlist import AlertRules, AssetAlertRule, currency_symbol
+from dashboard.widgets import format_price
 
 # Rule kinds (also stored in the alerts/alert_state tables)
 KIND_PRICE_ABOVE = "price_above"
@@ -121,7 +122,7 @@ def _asset_rule(asset: str, rules: AlertRules) -> Optional[AssetAlertRule]:
 def _fmt_price(value: Optional[float], currency: str) -> str:
     if value is None or not math.isfinite(value):
         return "—"
-    return f"{currency}{value:,.2f}"
+    return format_price(value, currency)
 
 
 def evaluate(
@@ -135,10 +136,14 @@ def evaluate(
 ) -> AlertEvaluation:
     """Evaluate every rule for one asset and return alerts + updated states.
 
-    Stale/offline quotes (`quote.error` set) and missing quotes are skipped
-    without touching the stored state.
+    Stale/offline/cached quotes and missing quotes are skipped without
+    touching the stored state.
     """
-    if quote is None or getattr(quote, "error", None) is not None:
+    if (
+        quote is None
+        or getattr(quote, "error", None) is not None
+        or getattr(quote, "cached", False)
+    ):
         return AlertEvaluation(alerts=[], states=[], baseline=False)
 
     now_ts = int(now)

@@ -4,9 +4,9 @@ import asyncio
 import logging
 import random
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -22,6 +22,7 @@ from dashboard.config import (
 from dashboard.detail import build_detail_screen
 from dashboard.i18n import t
 from dashboard.logos import asset_accent
+from dashboard.markets import market_for_symbol, market_is_open
 from dashboard.service import DashboardService
 from dashboard.watchlist import AssetSpec, Watchlist, default_watchlist, load_watchlist
 from dashboard.widgets import (
@@ -59,13 +60,29 @@ LAYOUT_NOTIFICATION_KEYS = {
 logger = logging.getLogger(__name__)
 
 
-def _section_title(label: str, accent: str, count: int, *, plain: bool = False) -> Text:
+def _section_title(
+    label: str,
+    accent: str,
+    count: int,
+    *,
+    plain: bool = False,
+    closed: bool = False,
+) -> Text:
     title = Text()
     if not plain:
         title.append("▰▰ ", style=accent)
     title.append(label, style=f"bold {accent}")
     title.append("   " + t("assets_count", count=count), style=COLOR_MUTED)
+    if closed:
+        title.append("   ·   " + t("market_closed"), style=COLOR_WARN)
     return title
+
+
+def _market_closed(specs: Sequence[AssetSpec]) -> bool:
+    now = datetime.now(timezone.utc)
+    return any(
+        not market_is_open(market_for_symbol(spec.key), now) for spec in specs
+    )
 
 
 def _back_text() -> Text:
@@ -150,7 +167,11 @@ class DashboardScreen(Screen):
             yield Vertical(id="crypto-section")
             yield Static(
                 _section_title(
-                    t("section_stocks"), COLOR_STOCKS, len(watchlist.stocks), plain=True
+                    t("section_stocks"),
+                    COLOR_STOCKS,
+                    len(watchlist.stocks),
+                    plain=True,
+                    closed=_market_closed(watchlist.stocks),
                 ),
                 classes="section-title",
                 id="stocks-title",
@@ -162,6 +183,7 @@ class DashboardScreen(Screen):
                     COLOR_PSI20,
                     len(watchlist.psi20),
                     plain=True,
+                    closed=_market_closed(watchlist.psi20),
                 ),
                 classes="section-title",
                 id="psi20-title",
@@ -224,6 +246,7 @@ class DashboardScreen(Screen):
             logger.info("Auto-refresh cycle starting")
             await self._service.refresh_all()
             self._populate_assets()
+            self._update_mode_texts()
             self._next_refresh_delay = _cycle_refresh_delay()
             self._update_status()
             self._update_clock()
@@ -441,8 +464,11 @@ class DashboardScreen(Screen):
 
     def _update_mode_texts(self) -> None:
         """Titles reflect the active layout (no decorative icons in table mode)."""
+        try:
+            title = self.query_one("#app-title", Static)
+        except Exception:  # noqa: BLE001 - unmounted lightweight tests
+            return
         plain = self._layout == LAYOUT_PROFESSIONAL
-        title = self.query_one("#app-title", Static)
         app_title = t("app_title_upper")
         title.update(
             Text(
@@ -460,7 +486,11 @@ class DashboardScreen(Screen):
         stocks_title = self.query_one("#stocks-title", Static)
         stocks_title.update(
             _section_title(
-                t("section_stocks"), COLOR_STOCKS, len(watchlist.stocks), plain=plain
+                t("section_stocks"),
+                COLOR_STOCKS,
+                len(watchlist.stocks),
+                plain=plain,
+                closed=_market_closed(watchlist.stocks),
             )
         )
         psi20_title = self.query_one("#psi20-title", Static)
@@ -470,6 +500,7 @@ class DashboardScreen(Screen):
                 COLOR_PSI20,
                 len(watchlist.psi20),
                 plain=plain,
+                closed=_market_closed(watchlist.psi20),
             )
         )
 
@@ -530,6 +561,7 @@ class DashboardScreen(Screen):
         self._update_status()
         await self._service.refresh_all()
         self._populate_assets()
+        self._update_mode_texts()
         self._update_status()
         self._update_clock()
 

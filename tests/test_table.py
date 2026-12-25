@@ -198,6 +198,24 @@ def test_pro_row_uses_euro_for_lisbon_stock():
     assert "$5.54" not in row
 
 
+def test_pro_row_keeps_low_pharol_price_precise():
+    quote = _quote(
+        symbol="PHR",
+        name="Pharol",
+        price=0.0964,
+        change_24h=0.001,
+        change_percent_24h=1.05,
+        source="yfinance",
+    )
+    spec = AssetSpec("PHR.LS", "stock", "PHR", "Pharol")
+    history = [0.09 + i * 0.0001 for i in range(25)]
+    columns = PRO_FULL_COLUMNS
+    widths = pro_column_widths(columns, 116)
+    plain = build_table_row("PHR.LS", quote, history, columns, widths, spec=spec).plain
+    assert "€0.0964" in plain
+    assert "€0.10" not in plain
+
+
 def test_value_columns_are_right_aligned_in_header_and_row():
     """Every non-asset cell ends at its column's right edge (no trailing spaces)."""
     quote = _quote(volume=1_200_000_000.0)
@@ -330,6 +348,16 @@ def test_update_status_states_have_no_duplicate_key_hints():
     assert "última atualização há" in screen._status.text
     assert "r atualizar" not in screen._status.text
     assert "c disposição" not in screen._status.text
+
+
+def test_pro_row_cached_quote_shows_cache_status():
+    quote = _quote(cached=True)
+    history = [100.0 + i for i in range(25)]
+    columns = PRO_FULL_COLUMNS
+    widths = pro_column_widths(columns, 116)
+    plain = build_table_row("bitcoin", quote, history, columns, widths).plain
+    assert "cache" in plain
+    assert "direto" not in plain
 
 
 def test_pro_row_stock_source_maps_to_yahoo():
