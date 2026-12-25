@@ -20,6 +20,24 @@ Screen {
     text-align: right;
 }
 
+#filter-input {
+    display: none;
+    height: 3;
+    margin: 0 1;
+    background: #0b1220;
+    color: #e2e8f0;
+}
+
+#filter-input:focus {
+    border: round #22d3ee;
+}
+
+#empty-state {
+    height: 1;
+    margin: 1 1;
+    color: #94a3b8;
+}
+
 #board {
     background: #05070d;
     padding: 1 1 0 1;
@@ -117,6 +135,7 @@ Screen.detail-open #asset-detail {
 }
 
 Screen.detail-open #top-bar,
+Screen.detail-open #filter-input,
 Screen.detail-open #board,
 Screen.detail-open #status-bar,
 Screen.detail-open Footer {

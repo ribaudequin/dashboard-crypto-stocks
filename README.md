@@ -60,9 +60,11 @@ python -m dashboard
 
 | Key | Action |
 |-----|--------|
-| `Up` / `k`, `Down` / `j` | Move the selected asset (watchlist order: crypto, US stocks, PSI-20) in any layout, or switch asset while the detail view is open |
+| `Up` / `k`, `Down` / `j` | Move the selected asset through the visible rows/cards (watchlist order by default, or the active filter/sort) in any layout, or switch asset while the detail view is open |
 | `Enter` | Open or close the full-screen asset detail view |
-| `Esc` | Close the detail view |
+| `Esc` | Close the detail view, or clear the active table/card filter |
+| `/` | Open the filter input (matches ticker or name, case-insensitive) |
+| `s` | Cycle sort order: watchlist, 24h % change, signal score, ticker |
 | `t` | In the detail view, cycle chart history: 60 / 120 / 240 stored bars |
 | Mouse click on an asset | Select it and open the full-screen detail view in one click |
 | Mouse click on the back bar (`← Voltar` / `← Back`) | Close the detail view |
@@ -71,6 +73,8 @@ python -m dashboard
 | `w` | Reload watchlist from TOML |
 | `Ctrl+P` | Open the command palette, including the language selector |
 | `q` or `Ctrl+C` | Quit |
+
+The professional table and both card layouts support an in-session filter and sort without changing `watchlist.toml`. Press `/` to open the filter input and type a ticker or name (case-insensitive); matching rows update live, sections without matches are hidden, and a query with no matches shows an empty-result message. Press `Enter` to close the input and keep the filter, or `Esc` to clear it (with the detail view closed). The filter stays active across layout changes, terminal resizes and refreshes. Press `s` to cycle the sort order: watchlist order (default), 24h % change (highest first), signal score (highest first) and ticker (A–Z); assets without a quote, change or signal sort last. Sorting keeps the selection on the same asset, and the detail view follows it; navigation keys move through the visible, sorted items. When a filter or non-default sort is active the status bar shows it (`filtro: …` / `ordem: …`; English `filter: …` / `sort: …`).
 
 The dashboard waits a random 0–30 seconds before its first automatic fetch, then auto-refreshes about every 60 seconds (60 s ± 5 s jitter). Press `r` to force an immediate refresh. Quotes cached in SQLite from the previous run are shown immediately with a `cache`/`cached` status and the current watchlist ticker/name (the detail header shows the quote's original update date/time); cached rows expire after 7 days and are deleted on load, and reloading the watchlist deletes cached rows for removed assets while keeping their history bars. Each cached quote is replaced by the first live fetch once its market is open, and shows `antigo`/`stale` if that refresh fails. Prices that stay below 0.10 after rounding to four decimals show four decimal places (for example `€0.0964` for Pharol); values that round to 0.10 at that precision show two decimals (`€0.10`).
 
@@ -145,7 +149,7 @@ Alerts run inside the service after each successful refresh cycle (never from th
 
 ## Asset detail view
 
-The selected asset starts on the first watchlist entry and is marked in every layout. Move it with `Up`/`Down` or `k`/`j`, or click an asset row/card once to select it and open the detail view immediately. Press `Enter` on the dashboard to open it too. The detail view takes the whole terminal and hides the top bar, board, status bar and footer; use `Esc`, `Enter` or a click on `← Voltar [Esc]` to return. While open, `Up`/`Down` or `k`/`j` switch the asset; `t` cycles the chart history (60 / 120 / 240 stored bars, loaded from SQLite and merged with live bars; the default is 60); `r` refreshes data. It updates on selection, refresh cycle and resize, and works at 80×24 (chart stacked above a compact report) and 120×40 (chart and report side by side).
+The selected asset starts on the first watchlist entry and is marked in every layout. Move it with `Up`/`Down` or `k`/`j` through the visible rows or cards (after filtering or sorting), or click an asset row/card once to select it and open the detail view immediately. Press `Enter` on the dashboard to open it too. The detail view takes the whole terminal and hides the top bar, board, status bar and footer; use `Esc`, `Enter` or a click on `← Voltar [Esc]` to return. While open, `Up`/`Down` or `k`/`j` switch the asset; `t` cycles the chart history (60 / 120 / 240 stored bars, loaded from SQLite and merged with live bars; the default is 60); `r` refreshes data. It updates on selection, refresh cycle, filter/sort changes and resize, and works at 80×24 (chart stacked above a compact report) and 120×40 (chart and report side by side).
 
 View contents:
 

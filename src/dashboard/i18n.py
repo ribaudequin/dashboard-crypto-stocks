@@ -35,6 +35,8 @@ _CATALOG: dict[str, tuple[str, str]] = {
     "footer_prev": ("Anterior", "Prev"),
     "footer_next": ("Seguinte", "Next"),
     "footer_period": ("Período", "Period"),
+    "footer_filter": ("Filtrar", "Filter"),
+    "footer_sort": ("Ordenar", "Sort"),
     "footer_palette": ("paleta", "palette"),
     # Command palette
     "cmd_quit_title": ("Sair da aplicação", "Quit the application"),
@@ -129,6 +131,21 @@ _CATALOG: dict[str, tuple[str, str]] = {
         "   ·   last update ",
     ),
     "status_ago_suffix": ("", " ago"),
+    "status_filter": ("filtro: {query}", "filter: {query}"),
+    "status_sort": ("ordem: {sort}", "sort: {sort}"),
+    "sort_watchlist": ("lista", "watchlist"),
+    "sort_percent": ("variação 24h", "24h change"),
+    "sort_signal": ("sinal", "signal"),
+    "sort_ticker": ("ticker", "ticker"),
+    "filter_placeholder": (
+        "Filtrar por ticker ou nome…",
+        "Filter by ticker or name…",
+    ),
+    "filter_empty": (
+        "Sem resultados para «{query}»",
+        "No results for “{query}”",
+    ),
+    "empty_watchlist": ("Sem ativos para mostrar", "No assets to show"),
     # Table, cards and quote status
     "not_available": ("N/D", "N/A"),
     "status_offline": ("offline", "offline"),

@@ -78,6 +78,8 @@ class DashboardApp(App):
         Binding("r", "refresh", "Refresh", show=True),
         Binding("c", "toggle_layout", "Layout", show=True),
         Binding("w", "reload_watchlist", "Watchlist", show=True),
+        Binding("/", "open_filter", "Filter", show=True),
+        Binding("s", "cycle_sort", "Sort", show=True),
         Binding("q", "quit", "Quit", show=True),
         Binding("enter", "toggle_detail", "Detail", show=True),
         Binding("escape", "close_detail", "Close", show=True),
@@ -99,6 +101,8 @@ class DashboardApp(App):
         "refresh": "footer_refresh",
         "toggle_layout": "footer_layout",
         "reload_watchlist": "footer_watchlist",
+        "open_filter": "footer_filter",
+        "cycle_sort": "footer_sort",
         "quit": "footer_quit",
         "toggle_detail": "footer_detail",
         "close_detail": "footer_close",
@@ -225,6 +229,18 @@ class DashboardApp(App):
         screen = self.screen
         if screen is not None and hasattr(screen, "action_reload_watchlist"):
             await screen.action_reload_watchlist()
+
+    async def action_open_filter(self) -> None:
+        """Open the table/card filter input via keybinding '/'."""
+        screen = self.screen
+        if screen is not None and hasattr(screen, "action_open_filter"):
+            await screen.action_open_filter()
+
+    async def action_cycle_sort(self) -> None:
+        """Cycle table/card sort order via keybinding 's'."""
+        screen = self.screen
+        if screen is not None and hasattr(screen, "action_cycle_sort"):
+            await screen.action_cycle_sort()
 
     def _run_screen_action(self, action: str) -> None:
         screen = self.screen

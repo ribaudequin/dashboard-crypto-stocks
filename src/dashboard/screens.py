@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 import random
 import time
 from datetime import datetime, timezone
@@ -13,8 +14,9 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.css.query import NoMatches
 from textual.screen import Screen
-from textual.widgets import Footer, Static
+from textual.widgets import Footer, Input, Static
 
+from dashboard.analysis import technical_signal
 from dashboard.config import (
     DETAIL_DEFAULT_PERIOD,
     DETAIL_PERIODS,
@@ -64,6 +66,19 @@ LAYOUT_NOTIFICATION_KEYS = {
     LAYOUT_PROFESSIONAL: "layout_professional",
     LAYOUT_COMPACT: "layout_compact",
     LAYOUT_ICONS: "layout_icons",
+}
+
+# Sort modes cycled with the 's' key; watchlist order is the default.
+SORT_WATCHLIST = "watchlist"
+SORT_PERCENT = "percent"
+SORT_SIGNAL = "signal"
+SORT_TICKER = "ticker"
+SORT_CYCLE = (SORT_WATCHLIST, SORT_PERCENT, SORT_SIGNAL, SORT_TICKER)
+SORT_LABEL_KEYS = {
+    SORT_WATCHLIST: "sort_watchlist",
+    SORT_PERCENT: "sort_percent",
+    SORT_SIGNAL: "sort_signal",
+    SORT_TICKER: "sort_ticker",
 }
 
 logger = logging.getLogger(__name__)
@@ -176,6 +191,9 @@ class DashboardScreen(Screen):
         self._detail_open = False
         self._detail_period = DETAIL_DEFAULT_PERIOD
         self._last_market_sig: Optional[tuple] = None
+        self._filter = ""
+        self._sort = SORT_WATCHLIST
+        self._filter_input: Optional[Input] = None
         self.selected_key: Optional[str] = None
 
     def _watchlist(self) -> Watchlist:
@@ -192,6 +210,10 @@ class DashboardScreen(Screen):
             ),
             Static(id="clock"),
             id="top-bar",
+        )
+        yield Input(
+            id="filter-input",
+            placeholder=t("filter_placeholder"),
         )
         with ScrollableContainer(id="board"):
             yield Static(
@@ -226,6 +248,7 @@ class DashboardScreen(Screen):
                 id="psi20-title",
             )
             yield Vertical(id="psi20-section")
+            yield Static(id="empty-state")
         with Vertical(id="asset-detail"):
             yield Static(_back_text(), id="detail-back")
             yield Static(id="detail-body")
@@ -236,6 +259,10 @@ class DashboardScreen(Screen):
         self._clock = self.query_one("#clock", Static)
         self._status = self.query_one("#status-bar", Static)
         self._detail_body = self.query_one("#detail-body", Static)
+        self._filter_input = self.query_one("#filter-input", Input)
+        self._filter_input.display = False
+        self._filter_input.can_focus = False
+        self._filter_input.blur()
         if self._detail_open:
             self.set_class(True, "detail-open")
 
@@ -344,22 +371,22 @@ class DashboardScreen(Screen):
             self._pro_widths = pro_column_widths(self._pro_columns, self.size.width - 4)
 
         watchlist = self._watchlist()
-        has_psi20 = bool(watchlist.psi20)
-        psi20_title = self.query_one("#psi20-title", Static)
-        psi20_section = self.query_one("#psi20-section", Vertical)
-        psi20_title.display = has_psi20
-        psi20_section.display = has_psi20
-        if not has_psi20:
-            await psi20_section.remove_children()
         sections = [
-            ("crypto-section", watchlist.crypto, True),
-            ("stocks-section", watchlist.stocks, False),
+            ("crypto-title", "crypto-section", self._visible_specs(watchlist.crypto), True),
+            ("stocks-title", "stocks-section", self._visible_specs(watchlist.stocks), False),
+            ("psi20-title", "psi20-section", self._visible_specs(watchlist.psi20), False),
         ]
-        if has_psi20:
-            sections.append(("psi20-section", watchlist.psi20, False))
-        for section_id, specs, is_crypto in sections:
+        has_any = False
+        for title_id, section_id, specs, is_crypto in sections:
+            title = self.query_one(f"#{title_id}", Static)
             section = self.query_one(f"#{section_id}", Vertical)
+            show = bool(specs)
+            has_any = has_any or show
+            title.display = show
+            section.display = show
             await section.remove_children()
+            if not show:
+                continue
             if self._layout == LAYOUT_PROFESSIONAL:
                 children: list = [
                     Static(
@@ -377,12 +404,23 @@ class DashboardScreen(Screen):
                     )
                     for spec in specs
                 )
+
             else:
                 children = [
                     self._card_row(specs[i:i + self._cols], is_crypto=is_crypto, compact=compact)
                     for i in range(0, len(specs), self._cols)
                 ]
             await section.mount_all(children)
+
+        empty = self.query_one("#empty-state", Static)
+        empty.display = not has_any
+        if not has_any:
+            message = (
+                t("filter_empty", query=self._filter)
+                if self._filter
+                else t("empty_watchlist")
+            )
+            empty.update(Text(message, style=COLOR_MUTED))
 
         cards: dict[str, object] = {}
         if self._layout == LAYOUT_PROFESSIONAL:
@@ -394,6 +432,7 @@ class DashboardScreen(Screen):
         self._cards = cards
         self._ensure_selection()
         self._populate_assets()
+        self._update_mode_texts()
 
     def _populate_assets(self) -> None:
         quotes = self._service.all_quotes()
@@ -407,11 +446,58 @@ class DashboardScreen(Screen):
         self._maybe_show_alert_toast()
         self._update_detail_view()
 
-    def _watchlist_keys(self) -> list[str]:
-        return [spec.key for spec in self._watchlist().all_specs()]
+    def _visible_specs(self, specs: Sequence[AssetSpec]) -> list[AssetSpec]:
+        """Filter by ticker or name and apply the active sort mode."""
+        result = list(specs)
+        query = self._filter.strip().casefold()
+        if query:
+            result = [
+                spec
+                for spec in result
+                if query in (spec.ticker or "").casefold()
+                or query in (spec.name or "").casefold()
+            ]
+        if self._sort == SORT_WATCHLIST or not result:
+            return result
+        quotes = {}
+        if self._sort == SORT_PERCENT:
+            getter = getattr(self._service, "all_quotes", None)
+            quotes = (getter() or {}) if callable(getter) else {}
+        return sorted(result, key=lambda spec: self._sort_key(spec, quotes))
+        return result
+
+    def _sort_key(self, spec: AssetSpec, quotes: dict) -> tuple:
+        if self._sort == SORT_PERCENT:
+            quote = quotes.get(spec.key)
+            value = getattr(quote, "change_percent_24h", None) if quote is not None else None
+            if (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(float(value))
+            ):
+                return (0, -float(value))
+            return (1, 0.0)
+        if self._sort == SORT_SIGNAL:
+            getter = getattr(self._service, "get_price_history", None)
+            history = getter(spec.key) if callable(getter) else []
+            signal = technical_signal(history) if history else None
+            if signal is None:
+                return (1, 0)
+            return (0, -signal.score)
+        ticker = (spec.ticker or "").strip().casefold()
+        if not ticker:
+            return (1, "")
+        return (0, ticker)
+
+    def _visible_keys(self) -> list[str]:
+        watchlist = self._watchlist()
+        keys: list[str] = []
+        for specs in (watchlist.crypto, watchlist.stocks, watchlist.psi20):
+            keys.extend(spec.key for spec in self._visible_specs(specs))
+        return keys
 
     def _ensure_selection(self) -> None:
-        keys = self._watchlist_keys()
+        keys = self._visible_keys()
         if not keys:
             self.selected_key = None
         elif self.selected_key not in keys:
@@ -435,7 +521,7 @@ class DashboardScreen(Screen):
             self._scroll_selected_into_view()
 
     def _move_selection(self, delta: int) -> None:
-        keys = self._watchlist_keys()
+        keys = self._visible_keys()
         if not keys:
             return
         self._ensure_selection()
@@ -470,6 +556,10 @@ class DashboardScreen(Screen):
     def _set_detail_open(self, open_: bool) -> None:
         self._detail_open = open_
         self.set_class(open_, "detail-open")
+        if open_ and self._filter_input is not None:
+            self._filter_input.can_focus = False
+            self._filter_input.display = False
+            self._filter_input.blur()
         if open_:
             self._update_detail_view()
         else:
@@ -530,10 +620,13 @@ class DashboardScreen(Screen):
             )
         )
         watchlist = self._watchlist()
+        crypto_specs = self._visible_specs(watchlist.crypto)
+        stocks_specs = self._visible_specs(watchlist.stocks)
+        psi20_specs = self._visible_specs(watchlist.psi20)
         crypto_title = self.query_one("#crypto-title", Static)
         crypto_title.update(
             _section_title(
-                t("section_crypto"), COLOR_ACCENT, len(watchlist.crypto), plain=plain
+                t("section_crypto"), COLOR_ACCENT, len(crypto_specs), plain=plain
             )
         )
         stocks_title = self.query_one("#stocks-title", Static)
@@ -541,9 +634,9 @@ class DashboardScreen(Screen):
             _section_title(
                 t("section_stocks"),
                 COLOR_STOCKS,
-                len(watchlist.stocks),
+                len(stocks_specs),
                 plain=plain,
-                market=_section_market_status(watchlist.stocks),
+                market=_section_market_status(stocks_specs) if stocks_specs else None,
             )
         )
         psi20_title = self.query_one("#psi20-title", Static)
@@ -551,9 +644,9 @@ class DashboardScreen(Screen):
             _section_title(
                 t("section_psi20"),
                 COLOR_PSI20,
-                len(watchlist.psi20),
+                len(psi20_specs),
                 plain=plain,
-                market=_section_market_status(watchlist.psi20),
+                market=_section_market_status(psi20_specs) if psi20_specs else None,
             )
         )
 
@@ -566,6 +659,8 @@ class DashboardScreen(Screen):
 
     async def refresh_language(self) -> None:
         """Re-render all visible labels after a runtime language change."""
+        if self._filter_input is not None:
+            self._filter_input.placeholder = t("filter_placeholder")
         self._update_mode_texts()
         self._update_back_text()
         await self._request_rebuild()
@@ -606,6 +701,13 @@ class DashboardScreen(Screen):
                     f"{elapsed:.0f}s" + t("status_ago_suffix"),
                     style=f"bold {COLOR_TEXT}",
                 )
+        if self._sort != SORT_WATCHLIST:
+            sort_label = t(SORT_LABEL_KEYS[self._sort])
+            status.append(
+                "   ·   " + t("status_sort", sort=sort_label), style=COLOR_MUTED
+            )
+        if self._filter:
+            status.append("   ·   " + t("status_filter", query=self._filter), style=COLOR_WARN)
         self._status.update(status)
 
     async def action_refresh(self) -> None:
@@ -636,6 +738,61 @@ class DashboardScreen(Screen):
         self._update_status()
         self.notify(t("watchlist_reloaded"), timeout=2)
 
+    async def action_open_filter(self) -> None:
+        """Show and focus the filter input with '/'."""
+        if self._detail_open:
+            return
+        if self._filter_input is None:
+            try:
+                self._filter_input = self.query_one("#filter-input", Input)
+            except NoMatches:
+                return
+        self._filter_input.can_focus = True
+        self._filter_input.display = True
+        self._filter_input.focus()
+
+    async def on_input_changed(self, event: Input.Changed) -> None:
+        """Apply the filter live as the user types."""
+        if getattr(event.input, "id", None) != "filter-input":
+            return
+        if event.value == self._filter:
+            return
+        self._filter = event.value
+        await self._request_rebuild()
+        self._update_status()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        """Accept the filter and close the input; the filter stays active."""
+        if getattr(event.input, "id", None) != "filter-input":
+            return
+        event.stop()
+        event.input.can_focus = False
+        event.input.display = False
+        event.input.blur()
+        self._update_status()
+
+    def _clear_filter(self) -> None:
+        """Clear the active filter, hide the input and rebuild the board."""
+        self._filter = ""
+        if self._filter_input is not None:
+            self._filter_input.value = ""
+            self._filter_input.can_focus = False
+            self._filter_input.display = False
+            self._filter_input.blur()
+        self._update_status()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        loop.create_task(self._request_rebuild())
+
+    async def action_cycle_sort(self) -> None:
+        """Cycle the asset sort: watchlist, 24h %, signal score, ticker."""
+        index = SORT_CYCLE.index(self._sort)
+        self._sort = SORT_CYCLE[(index + 1) % len(SORT_CYCLE)]
+        await self._request_rebuild()
+        self._update_status()
+
     async def action_toggle_layout(self) -> None:
         """Cycle professional table -> compact cards -> icon cards."""
         index = LAYOUT_CYCLE.index(self._layout)
@@ -658,9 +815,13 @@ class DashboardScreen(Screen):
         self._set_detail_open(not self._detail_open)
 
     def action_close_detail(self) -> None:
-        """Close the full-screen asset detail view if it is open."""
+        """Close detail if open, otherwise clear the active filter."""
         if self._detail_open:
             self._set_detail_open(False)
+            return
+        input_open = self._filter_input is not None and bool(self._filter_input.display)
+        if self._filter or input_open:
+            self._clear_filter()
 
     def action_cycle_detail_period(self) -> None:
         """Cycle the detail chart period: 60 -> 120 -> 240 bars."""
