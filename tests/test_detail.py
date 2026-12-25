@@ -59,16 +59,18 @@ def _quote(
     )
 
 
-def _data(*, spec=None, quote=None, closes=None, ohlc=False):
+def _data(*, spec=None, quote=None, closes=None, ohlc=False, period=None):
     bars = _bars(
         closes if closes is not None else [100.0 + i for i in range(60)],
         ohlc=ohlc,
     )
+    kwargs = {} if period is None else {"period": period}
     return DetailData(
         spec=spec or AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),
         quote=quote or _quote(),
         bars=bars,
         indicators=compute_indicators(bars),
+        **kwargs,
     )
 
 
@@ -232,6 +234,24 @@ def test_detail_keeps_low_pharol_price_precise():
     plain = text.plain
     assert "€0.0964" in plain
     assert "€0.10" not in plain
+
+
+def test_detail_shows_selected_period_and_underfilled_count():
+    full = _data(closes=[100.0 + i for i in range(240)], period=240)
+    text = build_detail_screen(full, 118, 39)
+    _assert_fits(text, 118, 39)
+    plain = text.plain
+    assert "GRÁFICO · 240 barras" in plain
+    assert "240 barras · " in plain
+    assert "Mín/Máx 240b" in plain
+
+    short = _data(closes=[100.0 + i for i in range(80)], period=240)
+    short_text = build_detail_screen(short, 118, 39)
+    _assert_fits(short_text, 118, 39)
+    short_plain = short_text.plain
+    assert "GRÁFICO · 80/240 barras" in short_plain
+    assert "80/240 barras · " in short_plain
+    assert "Mín/Máx 80b" in short_plain
 
 
 def test_detail_stock_uses_source_labels_and_ohlc_mode():

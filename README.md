@@ -15,7 +15,7 @@ A visually striking terminal (TUI) dashboard showing live prices for a configura
   - **Icon cards:** 2 columns, tall rounded cards with 8-bit pixel logos
 - **Real sparkline history:** 7 days for crypto (one batched CoinGecko `/coins/markets` call with `sparkline=true`) and 5 days for stocks (Yahoo `range=5d&interval=15m`), seeded on first refresh and refreshed hourly while quotes refresh about every 60 s
 - **Technical signal:** each card shows ▲ COMPRA / ▼ VENDA / ■ MANTER from a composite score (RSI 14, EMA 9 vs 21, momentum, trend) on the price history — informational only, not financial advice
-- **Full-screen asset detail view:** select an asset with Up/Down or j/k and press Enter, or click it once with the mouse, to replace the dashboard with a full-screen view: pixel logo, header with price/24h/signal/status, a large Braille line/area chart from up to 60 canonical closes with price labels, baseline and time labels, and a full report with signal reasons, RSI/EMA/MACD/Bollinger/ATR, source-aware volume and range, session data, data quality and a "not financial advice" note; Esc or a click on the back bar returns to the dashboard
+- **Full-screen asset detail view:** select an asset with Up/Down or j/k and press Enter, or click it once with the mouse, to replace the dashboard with a full-screen view: pixel logo, header with price/24h/signal/status, a large Braille line/area chart from stored canonical closes (60, 120 or 240 bars, cycled with `t`) with price labels, baseline and time labels, and a full report with signal reasons, RSI/EMA/MACD/Bollinger/ATR, source-aware volume and range, session data, data quality and a "not financial advice" note; Esc or a click on the back bar returns to the dashboard
 - **Offline signal backtest CLI:** measures the composite signal on stored canonical bars with hit rate/Wilson 95% CI, forward returns, max adverse excursion, 70/30 threshold sweep and text/CSV/JSON output; no network by default
 - **Alerts:** evaluated once per refresh cycle (price thresholds, 24h % change, RSI high/low, signal change, EMA 9/21 cross) with edge-triggering and per-rule cooldown persisted in SQLite; alerted rows/cards are highlighted and one summary desktop notification is sent via `notify-send` when available
 - **Auto-refresh:** waits a random 0–30 s before the first fetch (avoids synchronized starts when two instances share a connection), then refreshes about every 60 s with ±5 s per-cycle jitter, respecting free API rate limits (sequential, batched calls)
@@ -63,6 +63,7 @@ python -m dashboard
 | `Up` / `k`, `Down` / `j` | Move the selected asset (watchlist order: crypto, US stocks, PSI-20) in any layout, or switch asset while the detail view is open |
 | `Enter` | Open or close the full-screen asset detail view |
 | `Esc` | Close the detail view |
+| `t` | In the detail view, cycle chart history: 60 / 120 / 240 stored bars |
 | Mouse click on an asset | Select it and open the full-screen detail view in one click |
 | Mouse click on the back bar (`← Voltar` / `← Back`) | Close the detail view |
 | `r` | Manual refresh |
@@ -144,12 +145,12 @@ Alerts run inside the service after each successful refresh cycle (never from th
 
 ## Asset detail view
 
-The selected asset starts on the first watchlist entry and is marked in every layout. Move it with `Up`/`Down` or `k`/`j`, or click an asset row/card once to select it and open the detail view immediately. Press `Enter` on the dashboard to open it too. The detail view takes the whole terminal and hides the top bar, board, status bar and footer; use `Esc`, `Enter` or a click on `← Voltar [Esc]` to return. While open, `Up`/`Down` or `k`/`j` switch the asset; `r` refreshes data. It updates on selection, refresh cycle and resize, and works at 80×24 (chart stacked above a compact report) and 120×40 (chart and report side by side).
+The selected asset starts on the first watchlist entry and is marked in every layout. Move it with `Up`/`Down` or `k`/`j`, or click an asset row/card once to select it and open the detail view immediately. Press `Enter` on the dashboard to open it too. The detail view takes the whole terminal and hides the top bar, board, status bar and footer; use `Esc`, `Enter` or a click on `← Voltar [Esc]` to return. While open, `Up`/`Down` or `k`/`j` switch the asset; `t` cycles the chart history (60 / 120 / 240 stored bars, loaded from SQLite and merged with live bars; the default is 60); `r` refreshes data. It updates on selection, refresh cycle and resize, and works at 80×24 (chart stacked above a compact report) and 120×40 (chart and report side by side).
 
 View contents:
 
 - header with 8-bit pixel logo, ticker/name/kind, price, 24h % and absolute change, signal word/score, source, status, updated time, bar count, OHLC/close-only mode and synthetic-timestamp warning;
-- Braille line/area chart from up to 60 canonical closes: 2×4 dots per terminal cell (about 2× width and 4× height resolution), smooth interpolated line with 2-dot thickness, translucent-style filled area under the line, green/red/flat colours by direction and dotted price grid; price labels on the left at five levels, `└─` baseline, first/middle/last UTC timestamps, and a title with bar count, close-only/OHLC mode, interval and synthetic-timestamp marker;
+- Braille line/area chart from up to 240 canonical closes (60/120/240 selected with `t`; shows `count/period` when fewer bars are stored): 2×4 dots per terminal cell (about 2× width and 4× height resolution), smooth interpolated line with 2-dot thickness, translucent-style filled area under the line, green/red/flat colours by direction and dotted price grid; price labels on the left at five levels, `└─` baseline, first/middle/last UTC timestamps, and a title with bar count, close-only/OHLC mode, interval and synthetic-timestamp marker;
 - report: signal score and four contributions (RSI, EMA, momentum, trend); price, 24h change, source-aware range/volume (`Vol. 24h`/`Máx/Mín 24h` for crypto, `Vol. dia`/`Máx/Mín dia` for stocks) and 60-bar min/max; RSI(14) with zone, EMA(9), EMA(21), GAP, MACD/signal/histogram, Bollinger mid/upper/lower, `ATR%` or `ATR% (proxy)`; source, status/update time, bar count/mode and synthetic/real timestamps;
 - muted disclaimer (English `not financial advice` / Portuguese `não é aconselhamento financeiro`).
 

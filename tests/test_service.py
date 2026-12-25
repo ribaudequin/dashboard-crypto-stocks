@@ -236,6 +236,100 @@ async def test_refresh_all_seeds_canonical_bars_with_live_close(monkeypatch):
     assert missing.indicators.signal is None
 
 
+@pytest.mark.asyncio
+async def test_detail_periods_read_extended_history_from_sqlite_and_merge_live(
+    monkeypatch, tmp_path
+):
+    """Detail periods 60/120/240 come from SQLite and keep live bars on top."""
+    store = HistoryStore(tmp_path / "history.db")
+    store.open()
+    bars = [
+        Bar(
+            ts=3600 * i,
+            close=100.0 + i,
+            high=101.0 + i,
+            low=99.0 + i,
+            has_ohlc=True,
+            synthetic_ts=True,
+        )
+        for i in range(1, 301)
+    ]
+    store.upsert_bars("bitcoin", bars, source="coingecko")
+    monkeypatch.setattr(service_module, "open_default_store", lambda: store)
+    watchlist = _watchlist_with(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),)
+    )
+    svc = DashboardService(watchlist=watchlist)
+    await svc.start()
+    try:
+        for period in (60, 120, 240):
+            detail = svc.get_detail_data("bitcoin", period)
+            assert detail.period == period
+            assert len(detail.bars) == period
+            assert [bar.ts for bar in detail.bars] == [
+                bar.ts for bar in bars[-period:]
+            ]
+            assert detail.indicators.rsi is not None
+
+        default = svc.get_detail_data("bitcoin")
+        assert default.period == 60 and len(default.bars) == 60
+        capped = svc.get_detail_data("bitcoin", 999)
+        assert capped.period == 240 and len(capped.bars) == 240
+
+        live_ts = int(bars[-1].ts) + 3600
+        svc._update_asset(
+            "bitcoin",
+            _make_quote("BTC", 999.0, 1.0),
+            now_ts=live_ts,
+        )
+        after_live = svc.get_detail_data("bitcoin", 240)
+        assert len(after_live.bars) == 240
+        assert after_live.bars[-1].close == 999.0
+        assert after_live.bars[-1].ts == live_ts
+        assert after_live.bars[0].ts == bars[-239].ts
+    finally:
+        await svc.stop()
+
+
+def test_update_asset_seed_history_fills_extended_detail_cache():
+    """A 100-bar seed fills the detail cache beyond the 60-bar memory cap."""
+    svc = DashboardService()
+    now_ts = 3600 * 200
+    history = _series(
+        [100.0 + i for i in range(100)],
+        interval=3600,
+        end_ts=now_ts - 3600,
+        synthetic=True,
+    )
+    svc._update_asset(
+        "bitcoin",
+        _make_quote("BTC", 200.0, 1.0),
+        history,
+        now_ts=now_ts,
+    )
+
+    assert len(svc.get_bars("bitcoin")) == 60
+    detail = svc.get_detail_data("bitcoin", 120)
+    assert detail.period == 120
+    assert len(detail.bars) > 60
+    assert detail.bars[-1].close == 200.0
+
+
+def test_detail_period_falls_back_to_memory_without_store():
+    svc = DashboardService()
+    svc._update_asset("bitcoin", _make_quote("BTC", 50000.0, 1.0))
+
+    detail = svc.get_detail_data("bitcoin", 120)
+    assert detail.period == 120
+    assert detail.bars == svc.get_bars("bitcoin")
+    assert len(detail.bars) == 1
+
+    missing = svc.get_detail_data("unknown", 240)
+    assert missing.period == 240
+    assert missing.bars == []
+    assert missing.indicators.signal is None
+
+
 def test_update_asset_merges_live_bucket_and_respects_ohlc_rules():
     """Live updates change close, extend range only with OHLC, cap at 60 bars."""
     service = DashboardService()

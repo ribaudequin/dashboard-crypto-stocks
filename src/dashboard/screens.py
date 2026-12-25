@@ -15,6 +15,8 @@ from textual.screen import Screen
 from textual.widgets import Footer, Static
 
 from dashboard.config import (
+    DETAIL_DEFAULT_PERIOD,
+    DETAIL_PERIODS,
     INITIAL_REFRESH_DELAY_MAX_SECONDS,
     REFRESH_INTERVAL_SECONDS,
     REFRESH_JITTER_SECONDS,
@@ -139,6 +141,7 @@ class DashboardScreen(Screen):
         self._last_toast_cycle_id: Optional[int] = None
         self._detail_body: Optional[Static] = None
         self._detail_open = False
+        self._detail_period = DETAIL_DEFAULT_PERIOD
         self.selected_key: Optional[str] = None
 
     def _watchlist(self) -> Watchlist:
@@ -408,7 +411,7 @@ class DashboardScreen(Screen):
                 Text(t("no_detail_data"), style=COLOR_MUTED)
             )
             return
-        data = getter(self.selected_key)
+        data = getter(self.selected_key, self._detail_period)
         view_width = width if width is not None else self.size.width
         body_width = max(1, int(view_width) - 2)
         body_height = max(1, int(self.size.height) - 1)
@@ -608,6 +611,12 @@ class DashboardScreen(Screen):
         """Close the full-screen asset detail view if it is open."""
         if self._detail_open:
             self._set_detail_open(False)
+
+    def action_cycle_detail_period(self) -> None:
+        """Cycle the detail chart period: 60 -> 120 -> 240 bars."""
+        index = DETAIL_PERIODS.index(self._detail_period)
+        self._detail_period = DETAIL_PERIODS[(index + 1) % len(DETAIL_PERIODS)]
+        self._update_detail_view()
 
     def action_quit(self) -> None:
         """Quit the application."""

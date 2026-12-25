@@ -81,6 +81,7 @@ class DashboardApp(App):
         Binding("q", "quit", "Quit", show=True),
         Binding("enter", "toggle_detail", "Detail", show=True),
         Binding("escape", "close_detail", "Close", show=True),
+        Binding("t", "cycle_detail_period", "Period", show=False),
         Binding("up", "select_previous", "Prev", show=False, priority=True),
         Binding("down", "select_next", "Next", show=False, priority=True),
         Binding("k", "select_previous", "Prev", show=False, priority=True),
@@ -101,6 +102,7 @@ class DashboardApp(App):
         "quit": "footer_quit",
         "toggle_detail": "footer_detail",
         "close_detail": "footer_close",
+        "cycle_detail_period": "footer_period",
         "select_previous": "footer_prev",
         "select_next": "footer_next",
         "command_palette": "footer_palette",
@@ -245,6 +247,10 @@ class DashboardApp(App):
     def action_close_detail(self) -> None:
         """Close the detail view via Escape."""
         self._run_screen_action("action_close_detail")
+
+    def action_cycle_detail_period(self) -> None:
+        """Cycle the detail chart period via 't'."""
+        self._run_screen_action("action_cycle_detail_period")
 
     def action_quit(self) -> None:
         """Quit the application via keybinding 'q'."""

@@ -14,6 +14,11 @@ REFRESH_INTERVAL_SECONDS = 60
 INITIAL_REFRESH_DELAY_MAX_SECONDS = 30.0
 REFRESH_JITTER_SECONDS = 5.0
 
+# --- Detail view ---
+DETAIL_PERIODS = (60, 120, 240)
+DETAIL_DEFAULT_PERIOD = 60
+DETAIL_MAX_BARS = max(DETAIL_PERIODS)
+
 # --- CoinGecko ---
 COINGECKO_BASE_URL = "https://api.coingecko.com/api/v3"
 COINGECKO_CRYPTO_IDS = ["bitcoin", "ethereum", "solana", "zcash"]

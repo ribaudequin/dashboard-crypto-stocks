@@ -20,6 +20,8 @@ from dashboard.config import (
     CIRCUIT_BREAKER_THRESHOLD,
     COINGECKO_BASE_URL,
     HTTP_TIMEOUT_SECONDS,
+    DETAIL_DEFAULT_PERIOD,
+    DETAIL_MAX_BARS,
     MAX_RETRIES,
     YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS,
 )
@@ -80,6 +82,7 @@ class DetailData:
     quote: Optional[Quote]
     bars: list[Bar]
     indicators: IndicatorSet
+    period: int = DETAIL_DEFAULT_PERIOD
 
 
 def _source_for_spec(spec: Optional[AssetSpec]) -> str:
@@ -91,7 +94,7 @@ def _source_for_spec(spec: Optional[AssetSpec]) -> str:
 
 
 def _load_bars_sync(store: HistoryStore, keys: Sequence[str]) -> dict[str, list[Bar]]:
-    return {key: store.recent_bars(key, MAX_PRICE_HISTORY) for key in keys}
+    return {key: store.recent_bars(key, DETAIL_MAX_BARS) for key in keys}
 
 
 def _load_quotes_sync(store: HistoryStore, keys: Sequence[str]) -> dict[str, Quote]:
@@ -172,6 +175,7 @@ class DashboardService:
         self._persistence_error_logged = False
         self._notifier = notifier or send_desktop
         self._alert_engine = AlertEngine()
+        self._detail_bars: dict[str, list[Bar]] = {}
         self._previous_snapshots: dict[str, SnapshotRecord] = {}
         self._last_cycle_alerts: list[Alert] = []
         self._alerted_assets: frozenset[str] = frozenset()
@@ -321,11 +325,14 @@ class DashboardService:
         for key, bars in loaded.items():
             if not bars:
                 continue
+            full_bars = list(bars)
+            self._detail_bars[key] = full_bars
+            recent = full_bars[-MAX_PRICE_HISTORY:]
             existing = self._state.assets.get(key)
             if existing is None:
-                self._state.assets[key] = AssetState(quote=None, bars=list(bars))
+                self._state.assets[key] = AssetState(quote=None, bars=list(recent))
             else:
-                existing.bars = list(bars)
+                existing.bars = list(recent)
 
     async def _load_startup_quotes(self, keys: Optional[Sequence[str]] = None) -> None:
         if self._history_store is None:
@@ -613,6 +620,11 @@ class DashboardService:
                         if key in specs_by_key
                     }
                     active_keys = set(specs_by_key)
+                    self._detail_bars = {
+                        key: bars
+                        for key, bars in self._detail_bars.items()
+                        if key in active_keys
+                    }
                     self._alert_engine.prune(active_keys)
                     self._previous_snapshots = {
                         key: snap
@@ -704,6 +716,14 @@ class DashboardService:
                 bar for bar in merged_bars if bar.ts == live_bucket
             )
             bars = merged_bars[-MAX_PRICE_HISTORY:]
+            detail_by_ts = {
+                bar.ts: bar for bar in self._detail_bars.get(key, [])
+            }
+            for bar in merged_bars[-DETAIL_MAX_BARS:]:
+                detail_by_ts[bar.ts] = bar
+            self._detail_bars[key] = sorted(
+                detail_by_ts.values(), key=lambda bar: bar.ts
+            )[-DETAIL_MAX_BARS:]
 
             if seed_bars:
                 db_bars = merge_live_bar(
@@ -785,18 +805,29 @@ class DashboardService:
         """Return bar closes for an asset, optionally limited to the last n."""
         return [bar.close for bar in self.get_bars(key, n)]
 
-    def get_detail_data(self, key: str) -> DetailData:
-        """Expose spec, quote, last 60 canonical bars and shared indicators."""
+    def get_detail_data(self, key: str, bars: Optional[int] = None) -> DetailData:
+        """Expose spec, quote, up to `bars` bars and indicators for that period."""
         spec = next(
             (item for item in self._watchlist.all_specs() if item.key == key),
             None,
         )
-        bars = self.get_bars(key, MAX_PRICE_HISTORY)
+        if bars is None:
+            period = DETAIL_DEFAULT_PERIOD
+        else:
+            try:
+                period = min(max(1, int(bars)), DETAIL_MAX_BARS)
+            except (TypeError, ValueError):
+                period = DETAIL_DEFAULT_PERIOD
+        by_ts = {bar.ts: bar for bar in self._detail_bars.get(key, [])}
+        for bar in self.get_bars(key):
+            by_ts[bar.ts] = bar
+        merged = sorted(by_ts.values(), key=lambda bar: bar.ts)[-period:]
         return DetailData(
             spec=spec,
             quote=self.get_quote(key),
-            bars=bars,
-            indicators=compute_indicators(bars),
+            bars=merged,
+            indicators=compute_indicators(merged),
+            period=period,
         )
 
     def is_cycle_in_progress(self) -> bool:

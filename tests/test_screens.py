@@ -720,17 +720,19 @@ class _DetailFakeService(_FakeService):
         closes = [bar.close for bar in self.bars.get(key, [])]
         return closes[-n:] if n is not None else closes
 
-    def get_detail_data(self, key):
+    def get_detail_data(self, key, bars=None):
         spec = next(
             (spec for spec in self.watchlist.all_specs() if spec.key == key),
             None,
         )
-        bars = list(self.bars.get(key, []))
+        limit = max(1, int(bars)) if bars else 60
+        selected = list(self.bars.get(key, []))[-limit:]
         return DetailData(
             spec=spec,
             quote=self.quotes.get(key),
-            bars=bars,
-            indicators=compute_indicators(bars),
+            bars=selected,
+            indicators=compute_indicators(selected),
+            period=limit,
         )
 
 
@@ -795,6 +797,50 @@ async def test_headless_full_screen_detail_updates_and_resizes():
         assert not screen.has_class("detail-open")
         assert detail.size.height == 0
         assert footer.size.height == 1
+
+
+@pytest.mark.asyncio
+async def test_headless_detail_period_cycles_60_120_240():
+    """Pressing t cycles the detail chart through 60, 120 and 240 bars."""
+    service = _DetailFakeService()
+    service.bars["bitcoin"] = _detail_bars(100.0, 240)
+    screen = DashboardScreen(service=service)
+    app = _HeadlessApp(screen)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        screen.action_toggle_detail()
+        await pilot.pause()
+        body = screen.query_one("#detail-body", Static)
+        assert screen._detail_period == 60
+        assert "GRÁFICO · 60 barras" in body.renderable.plain
+
+        screen.action_cycle_detail_period()
+        await pilot.pause()
+        assert screen._detail_period == 120
+        assert "GRÁFICO · 120 barras" in body.renderable.plain
+
+        screen.action_cycle_detail_period()
+        await pilot.pause()
+        assert screen._detail_period == 240
+        text = body.renderable.plain
+        assert "GRÁFICO · 240 barras" in text
+        assert "Mín/Máx 240b" in text
+        assert len(text.splitlines()) <= 39
+        assert all(len(line) <= 118 for line in text.splitlines())
+
+        screen.action_cycle_detail_period()
+        await pilot.pause()
+        assert screen._detail_period == 60
+        assert "GRÁFICO · 60 barras" in body.renderable.plain
+
+
+def test_main_binds_period_cycle_key():
+    assert any(
+        getattr(binding, "key", None) == "t"
+        and getattr(binding, "action", None) == "cycle_detail_period"
+        for binding in main_module.DashboardApp.BINDINGS
+    )
 
 
 @pytest.mark.asyncio

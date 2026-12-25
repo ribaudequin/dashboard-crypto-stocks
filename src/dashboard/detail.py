@@ -15,6 +15,7 @@ from dashboard.analysis import (
     RSI_OVERSOLD,
     ema,
 )
+from dashboard.config import DETAIL_DEFAULT_PERIOD, DETAIL_MAX_BARS
 from dashboard.i18n import signal_label, t
 from dashboard.logos import LOGO_LINES, LOGO_WIDTH, asset_accent, logo_lines
 from dashboard.watchlist import currency_symbol
@@ -36,7 +37,6 @@ from dashboard.widgets import (
     format_volume,
 )
 
-DETAIL_BARS_LIMIT = 60
 DETAIL_WIDE_MIN_WIDTH = 100
 DETAIL_WIDE_MIN_HEIGHT = 39
 COLOR_GRID = "#1e293b"
@@ -55,6 +55,7 @@ class _DetailContext:
     bars: list[Any]
     indicators: Any
     closes: list[float]
+    period: int
 
 
 def _dash_price(value: Optional[float], currency: str) -> str:
@@ -82,8 +83,13 @@ def _is_finite(value: Any) -> bool:
 def _detail_context(data) -> _DetailContext:
     spec = getattr(data, "spec", None)
     quote = getattr(data, "quote", None)
-    bars = list(getattr(data, "bars", ()) or ())[-DETAIL_BARS_LIMIT:]
+    bars = list(getattr(data, "bars", ()) or ())[-DETAIL_MAX_BARS:]
     indicators = getattr(data, "indicators", None)
+    raw_period = getattr(data, "period", DETAIL_DEFAULT_PERIOD)
+    try:
+        period = max(1, int(raw_period))
+    except (TypeError, ValueError):
+        period = DETAIL_DEFAULT_PERIOD
     closes = [bar.close for bar in bars]
     if spec is not None:
         key = spec.key
@@ -109,7 +115,15 @@ def _detail_context(data) -> _DetailContext:
         bars=bars,
         indicators=indicators,
         closes=closes,
+        period=period,
     )
+
+
+def _bars_label(count: int, period: int) -> str:
+    """Bar count text; shows count/period when fewer bars than requested."""
+    if period > count:
+        return t("detail_bars_of", count=count, period=period)
+    return t("detail_bars", count=count)
 
 
 def _clip_line(line: Text, width: int) -> Text:
@@ -198,7 +212,7 @@ def _build_detail_header(ctx: _DetailContext, width: int) -> list[Text]:
     line2.append(updated_text, style=COLOR_MUTED)
 
     line3 = Text()
-    line3.append(t("detail_bars", count=len(ctx.bars)), style=COLOR_MUTED)
+    line3.append(_bars_label(len(ctx.bars), ctx.period), style=COLOR_MUTED)
     if ctx.bars:
         mode = t(
             "detail_mode_ohlc"
@@ -256,7 +270,7 @@ def _build_detail_chart(ctx: _DetailContext, width: int, height: int) -> list[Te
     height = max(1, int(height))
     bars = [
         bar
-        for bar in ctx.bars[-DETAIL_BARS_LIMIT:]
+        for bar in ctx.bars[-DETAIL_MAX_BARS:]
         if _is_finite(getattr(bar, "close", None))
     ]
     use_ohlc = _bars_are_ohlc(bars)
@@ -264,7 +278,7 @@ def _build_detail_chart(ctx: _DetailContext, width: int, height: int) -> list[Te
     title = Text()
     title.append(t("chart_title"), style=f"bold {ctx.accent}")
     title.append(
-        " · " + t("detail_bars", count=len(bars)), style=COLOR_MUTED
+        " · " + _bars_label(len(bars), ctx.period), style=COLOR_MUTED
     )
     if bars:
         mode = t("detail_mode_ohlc" if use_ohlc else "detail_mode_close_only")
@@ -627,7 +641,7 @@ def _build_detail_report(
         lines.append(_field_line(volume_label, format_volume(volume)))
         lines.append(
             _field_line(
-                t("range_60bars"),
+                t("range_period_bars", count=len(ctx.bars)),
                 f"min {_dash_price(min_price, ctx.currency)} · max {_dash_price(max_price, ctx.currency)}",
             )
         )

@@ -34,6 +34,7 @@ _CATALOG: dict[str, tuple[str, str]] = {
     "footer_close": ("Fechar", "Close"),
     "footer_prev": ("Anterior", "Prev"),
     "footer_next": ("Seguinte", "Next"),
+    "footer_period": ("Período", "Period"),
     "footer_palette": ("paleta", "palette"),
     # Command palette
     "cmd_quit_title": ("Sair da aplicação", "Quit the application"),
@@ -98,7 +99,10 @@ _CATALOG: dict[str, tuple[str, str]] = {
     "section_psi20": ("PSI-20 · LISBOA", "PSI-20 · LISBON"),
     "assets_count": ("{count} ativos", "{count} assets"),
     "back_bar": ("← Voltar [Esc]", "← Back [Esc]"),
-    "detail_hint": ("↑↓ / j k mudar ativo", "↑↓ / j k change asset"),
+    "detail_hint": (
+        "↑↓ / j k mudar ativo · t período",
+        "↑↓ / j k change asset · t period",
+    ),
     "watchlist_prefix": ("Lista: {error}", "Watchlist: {error}"),
     "watchlist_reloaded": ("Lista recarregada", "Watchlist reloaded"),
     "no_detail_data": (
@@ -157,6 +161,7 @@ _CATALOG: dict[str, tuple[str, str]] = {
     "detail_kind_stock": ("AÇÃO", "STOCK"),
     "detail_signal": ("Sinal ", "Signal "),
     "detail_bars": ("{count} barras", "{count} bars"),
+    "detail_bars_of": ("{count}/{period} barras", "{count}/{period} bars"),
     "detail_mode_ohlc": ("OHLC", "OHLC"),
     "detail_mode_close_only": ("só fecho", "close-only"),
     "detail_synthetic_timestamps": ("tempos sintéticos", "synthetic timestamps"),
@@ -175,7 +180,7 @@ _CATALOG: dict[str, tuple[str, str]] = {
     "volume_day": ("Vol. dia", "Day Vol."),
     "range_24h": ("Máx/Mín 24h", "24h High/Low"),
     "range_day": ("Máx/Mín dia", "Day High/Low"),
-    "range_60bars": ("Mín/Máx 60b", "60b Min/Max"),
+    "range_period_bars": ("Mín/Máx {count}b", "{count}b Min/Max"),
     "macd_signal": ("MACD sinal", "MACD signal"),
     "macd_hist": ("MACD hist", "MACD hist"),
     "bollinger_mid": ("Bollinger méd", "Bollinger mid"),
