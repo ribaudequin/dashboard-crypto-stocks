@@ -71,7 +71,7 @@ python -m dashboard
 | `r` | Manual refresh |
 | `c` | Cycle layout (professional table / compact / icon cards) |
 | `w` | Reload watchlist from TOML |
-| `Ctrl+P` | Open the command palette, including the language selector |
+| `Ctrl+P` | Open the command palette, including the watchlist editor (add/edit/remove asset) and language selector |
 | `q` or `Ctrl+C` | Quit |
 
 The professional table and both card layouts support an in-session filter and sort without changing `watchlist.toml`. Press `/` to open the filter input and type a ticker or name (case-insensitive); matching rows update live, sections without matches are hidden, and a query with no matches shows an empty-result message. Press `Enter` to close the input and keep the filter, or `Esc` to clear it (with the detail view closed). The filter stays active across layout changes, terminal resizes and refreshes. Press `s` to cycle the sort order: watchlist order (default), 24h % change (highest first), signal score (highest first) and ticker (A–Z); assets without a quote, change or signal sort last. Sorting keeps the selection on the same asset, and the detail view follows it; navigation keys move through the visible, sorted items. When a filter or non-default sort is active the status bar shows it (`filtro: …` / `ordem: …`; English `filter: …` / `sort: …`).
@@ -96,7 +96,13 @@ Logs are written to `~/.local/state/dashboard-crypto-stocks/dashboard.log` (or `
 
 ## Watchlist configuration
 
-The watchlist lives at `$XDG_CONFIG_HOME/dashboard-crypto-stocks/watchlist.toml` (default `~/.config/dashboard-crypto-stocks/watchlist.toml`). The file is never created automatically: if it is missing, the built-in 4 crypto + 10 US stocks + 5 PSI-20 stocks list is used. Press `w` to reload after editing; an invalid file keeps the previous watchlist and shows a notice.
+The watchlist lives at `$XDG_CONFIG_HOME/dashboard-crypto-stocks/watchlist.toml` (default `~/.config/dashboard-crypto-stocks/watchlist.toml`). The file is never created automatically at startup: if it is missing, the built-in 4 crypto + 10 US stocks + 5 PSI-20 stocks list is used. Press `w` to reload after editing; an invalid file keeps the previous watchlist and shows a notice.
+
+### Watchlist editor in the TUI
+
+Open the command palette (`Ctrl+P`) and choose `Add asset`, `Edit asset` or `Remove asset` (Portuguese: `Adicionar ativo`, `Editar ativo`, `Remover ativo`) to edit the watchlist without leaving the dashboard. The modal uses the same validation rules as `watchlist.toml`: crypto/stock/PSI-20 kind selection, unique keys case-insensitively across sections, key/ticker format and name/ticker limits; invalid input shows an error in the modal and leaves the file unchanged. Editing can rename or move an asset; its per-asset alert rule follows the new key. Removing an asset also removes its `[[alerts.asset]]` rule, while global `[alerts]` settings and rules for other assets are kept. Removing the last asset is rejected and the file stays unchanged.
+
+On save, the watchlist is validated and written atomically: the new TOML is written to a temporary file in the same directory, parsed back with the watchlist parser, and replaces `watchlist.toml` with `os.replace`. Before replacing an existing file, its previous contents are copied to `watchlist.toml.bak` next to it. A first save from the built-in defaults creates the file (and its directory if needed) without a `.bak` copy. Saving rewrites the file from the configuration model, so comments and manual layout are not kept; the editor and save notice say this. After a successful save the service reloads the watchlist in place and the dashboard refreshes, keeping the active filter and sort.
 
 ```toml
 [[crypto]]
@@ -210,7 +216,8 @@ dashboard-crypto-stocks/
 │       ├── config.py       # Centralised configuration and default metadata
 │       ├── i18n.py         # PT-PT/English translations and saved language choice
 │       ├── markets.py      # Lisbon and US market session helpers
-│       ├── watchlist.py    # TOML watchlist loading, validation, display metadata
+│       ├── watchlist.py    # TOML watchlist loading, validation, writer and display metadata
+│       ├── watchlist_editor.py # Modal watchlist editor (add, edit, remove assets)
 │       ├── models.py       # Data models for quotes
 │       ├── api/
 │       │   ├── client.py   # Base async HTTP client (retry, circuit breaker)
@@ -234,6 +241,7 @@ dashboard-crypto-stocks/
     ├── test_backtest.py    # Offline backtest algorithm, metrics and CLI tests
     ├── test_detail.py      # Full-screen asset detail view tests
     ├── test_i18n.py        # Language detection, PT-PT/EN output and Ctrl+P tests
+    ├── test_watchlist_editor.py # Watchlist editor, TOML writer and save flow tests
     ├── test_markets.py     # Lisbon/US market session tests
     ├── test_service.py     # Service layer tests
     └── test_widgets.py     # Widget tests (sparkline, formatting)

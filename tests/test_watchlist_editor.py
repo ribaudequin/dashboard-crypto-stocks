@@ -1,0 +1,587 @@
+"""Tests for the TUI watchlist editor, TOML writer and save flow (plan Phase 8)."""
+
+import pytest
+from textual.app import App
+from textual.widgets import Button, Input, Select, Static
+
+from dashboard import i18n
+from dashboard import main as main_module
+from dashboard.screens import DashboardScreen
+from dashboard.watchlist import (
+    AlertRules,
+    AssetAlertRule,
+    AssetSpec,
+    Watchlist,
+    WatchlistError,
+    add_asset,
+    default_watchlist,
+    edit_asset,
+    load_watchlist,
+    remove_asset,
+    save_watchlist,
+    serialize_watchlist,
+)
+from dashboard.watchlist_editor import WatchlistEditorScreen
+
+
+def _write(tmp_path, content: str):
+    path = tmp_path / "watchlist.toml"
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def _custom_watchlist() -> Watchlist:
+    return Watchlist(
+        crypto=(
+            AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),
+            AssetSpec("solana", "crypto", "SOL", "Solana"),
+        ),
+        stocks=(AssetSpec("AMD", "stock", "AMD", "AMD"),),
+        alerts=AlertRules(
+            cooldown_minutes=10,
+            percent_change_abs=3.5,
+            rsi_high=80.0,
+            rsi_low=20.0,
+            signal_change=False,
+            ema_cross=True,
+            first_cycle_baseline=False,
+            baseline_max_age_hours=12.0,
+            asset_rules=(
+                AssetAlertRule("bitcoin", price_above=100000.0, price_below=90000.0),
+                AssetAlertRule("AMD", price_above=300.0),
+            ),
+        ),
+        source="file",
+    )
+
+
+def _plain(widget: Static) -> str:
+    renderable = widget.renderable
+    return renderable.plain if hasattr(renderable, "plain") else str(renderable)
+
+
+class _EditorApp(App):
+    def __init__(self, screen):
+        super().__init__()
+        self._screen = screen
+
+    def on_mount(self):
+        self.push_screen(self._screen)
+
+
+class _EditorService:
+    def __init__(self, watchlist):
+        self.watchlist = watchlist
+        self.saved = []
+
+    async def refresh_all(self):
+        pass
+
+    async def set_watchlist(self, watchlist):
+        self.saved.append(watchlist)
+        self.watchlist = watchlist
+
+    def all_quotes(self):
+        return {}
+
+    def get_price_history(self, key, n=None):
+        return []
+
+    def is_cycle_in_progress(self):
+        return False
+
+    def last_cycle_end(self):
+        return None
+
+
+def test_serialize_and_save_roundtrip_preserves_assets_and_alerts(tmp_path):
+    watchlist = _custom_watchlist()
+    path = tmp_path / "nested" / "watchlist.toml"
+    saved = save_watchlist(watchlist, path)
+
+    assert path.exists()
+    assert path.with_name("watchlist.toml.bak").exists() is False
+    loaded = load_watchlist(path)
+    assert loaded.error is None
+    assert loaded.source == "file"
+    assert [spec.key for spec in loaded.crypto] == ["bitcoin", "solana"]
+    assert [spec.key for spec in loaded.stocks] == ["AMD"]
+    assert loaded.alerts.cooldown_minutes == 10
+    assert loaded.alerts.percent_change_abs == 3.5
+    assert loaded.alerts.rsi_high == 80.0
+    assert loaded.alerts.rsi_low == 20.0
+    assert loaded.alerts.signal_change is False
+    assert loaded.alerts.first_cycle_baseline is False
+    assert loaded.alerts.baseline_max_age_hours == 12.0
+    assert [
+        (rule.asset, rule.price_above, rule.price_below)
+        for rule in loaded.alerts.asset_rules
+    ] == [("bitcoin", 100000.0, 90000.0), ("AMD", 300.0, None)]
+    assert saved.alerts == loaded.alerts
+    # no temp files left next to the target
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_serialize_quotes_strings_and_writes_numeric_and_bool_values(tmp_path):
+    watchlist = Watchlist(
+        crypto=(
+            AssetSpec("bitcoin", "crypto", "BTC", 'Bit "quote" \\ slash Café'),
+        ),
+        stocks=(),
+        alerts=AlertRules(
+            cooldown_minutes=7,
+            percent_change_abs=2.25,
+            signal_change=False,
+        ),
+    )
+    content = serialize_watchlist(watchlist)
+    assert 'name = "Bit \\"quote\\" \\\\ slash Café"' in content
+    assert "cooldown_minutes = 7" in content
+    assert "percent_change_abs = 2.25" in content
+    assert "signal_change = false" in content
+    assert "ema_cross = true" in content
+
+    path = tmp_path / "quoted.toml"
+    save_watchlist(watchlist, path)
+    loaded = load_watchlist(path)
+    assert loaded.error is None
+    assert loaded.crypto[0].name == 'Bit "quote" \\ slash Café'
+
+
+def test_add_edit_remove_write_valid_toml_and_roundtrip(tmp_path):
+    path = _write(
+        tmp_path,
+        """
+# my comment
+[[crypto]]
+id = "bitcoin"
+symbol = "BTC"
+name = "Bitcoin"
+
+[[stock]]
+symbol = "AMD"
+name = "AMD"
+
+[[psi20]]
+symbol = "EDP.LS"
+name = "EDP"
+""",
+    )
+    original = path.read_text(encoding="utf-8")
+    watchlist = load_watchlist(path)
+
+    added = add_asset(
+        watchlist, "stock", "nvda", "NVDA", "NVIDIA Corporation"
+    )
+    added = add_asset(
+        added, "psi20", "galp.ls", "", "Galp"
+    )
+    save_watchlist(added, path)
+    loaded = load_watchlist(path)
+    assert loaded.error is None
+    assert [spec.key for spec in loaded.stocks] == ["AMD", "NVDA"]
+    assert [spec.key for spec in loaded.psi20] == ["EDP.LS", "GALP.LS"]
+    assert "NVIDIA Corporation" in path.read_text(encoding="utf-8")
+    assert "# my comment" not in path.read_text(encoding="utf-8")
+    backup = path.with_name("watchlist.toml.bak")
+    assert backup.read_text(encoding="utf-8") == original
+
+    edited = edit_asset(
+        loaded, "AMD", "crypto", "amd", "AMDX", "AMD Crypto"
+    )
+    assert [(s.key, s.ticker, s.name) for s in edited.crypto] == [
+        ("bitcoin", "BTC", "Bitcoin"),
+        ("amd", "AMDX", "AMD Crypto"),
+    ]
+    save_watchlist(edited, path)
+    loaded_edit = load_watchlist(path)
+    assert loaded_edit.error is None
+    assert [spec.key for spec in loaded_edit.stocks] == ["NVDA"]
+    assert [spec.key for spec in loaded_edit.crypto] == ["bitcoin", "amd"]
+    assert loaded_edit.crypto[1].ticker == "AMDX"
+    assert loaded_edit.crypto[1].name == "AMD Crypto"
+
+    removed = remove_asset(loaded_edit, "bitcoin")
+    save_watchlist(removed, path)
+    loaded_remove = load_watchlist(path)
+    assert loaded_remove.error is None
+    assert [spec.key for spec in loaded_remove.crypto] == ["amd"]
+
+
+def test_remove_drops_only_its_alert_rule_and_keeps_global_settings(tmp_path):
+    path = tmp_path / "watchlist.toml"
+    save_watchlist(_custom_watchlist(), path)
+    loaded = load_watchlist(path)
+    updated = remove_asset(loaded, "bitcoin")
+    save_watchlist(updated, path)
+    reloaded = load_watchlist(path)
+    assert reloaded.error is None
+    assert reloaded.alerts.cooldown_minutes == 10
+    assert reloaded.alerts.percent_change_abs == 3.5
+    assert reloaded.alerts.rsi_high == 80.0
+    assert reloaded.alerts.rsi_low == 20.0
+    assert reloaded.alerts.signal_change is False
+    assert reloaded.alerts.first_cycle_baseline is False
+    assert reloaded.alerts.baseline_max_age_hours == 12.0
+    assert [
+        (rule.asset, rule.price_above, rule.price_below)
+        for rule in reloaded.alerts.asset_rules
+    ] == [("AMD", 300.0, None)]
+    text = path.read_text(encoding="utf-8")
+    assert 'asset = "bitcoin"' not in text
+    assert "wl_unknown_alert_asset" not in text
+
+
+def test_edit_renames_alert_rule_and_keeps_other_rules(tmp_path):
+    path = tmp_path / "watchlist.toml"
+    save_watchlist(_custom_watchlist(), path)
+    loaded = load_watchlist(path)
+    updated = edit_asset(loaded, "bitcoin", "crypto", "btc-new", "BTN", "New Bitcoin")
+    save_watchlist(updated, path)
+    reloaded = load_watchlist(path)
+    assert reloaded.error is None
+    assert [
+        (rule.asset, rule.price_above, rule.price_below)
+        for rule in reloaded.alerts.asset_rules
+    ] == [("btc-new", 100000.0, 90000.0), ("AMD", 300.0, None)]
+
+
+def test_invalid_editor_inputs_raise_watchlist_error():
+    watchlist = _custom_watchlist()
+    with pytest.raises(WatchlistError):
+        add_asset(watchlist, "crypto", "BITCOIN")
+    with pytest.raises(WatchlistError):
+        add_asset(watchlist, "crypto", "bad id")
+    with pytest.raises(WatchlistError):
+        add_asset(watchlist, "crypto", "cardano", "TOO-LONG-TICKER")
+    with pytest.raises(WatchlistError):
+        add_asset(watchlist, "crypto", "cardano", "", "x" * 31)
+    with pytest.raises(WatchlistError):
+        add_asset(watchlist, "other", "cardano")
+    with pytest.raises(WatchlistError):
+        add_asset(watchlist, "crypto", "")
+    with pytest.raises(WatchlistError):
+        edit_asset(watchlist, "missing", "crypto", "cardano")
+    with pytest.raises(WatchlistError):
+        edit_asset(watchlist, "bitcoin", "crypto", "solana")
+    with pytest.raises(WatchlistError):
+        remove_asset(watchlist, "missing")
+
+
+def test_cannot_remove_last_asset_or_save_empty_watchlist(tmp_path):
+    single = Watchlist(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),),
+        stocks=(),
+        alerts=AlertRules(),
+        source="file",
+    )
+    path = tmp_path / "watchlist.toml"
+    save_watchlist(single, path)
+    original = path.read_text(encoding="utf-8")
+    with pytest.raises(WatchlistError):
+        remove_asset(single, "bitcoin")
+    assert path.read_text(encoding="utf-8") == original
+    with pytest.raises(WatchlistError):
+        save_watchlist(
+            Watchlist(crypto=(), stocks=(), alerts=AlertRules(), source="file"),
+            path,
+        )
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_save_rejects_invalid_candidate_and_leaves_file_and_backup_unchanged(tmp_path):
+    path = tmp_path / "watchlist.toml"
+    save_watchlist(_custom_watchlist(), path)
+    original = path.read_text(encoding="utf-8")
+    duplicate = Watchlist(
+        crypto=(),
+        stocks=(
+            AssetSpec("AMD", "stock", "AMD", "AMD"),
+            AssetSpec("amd", "stock", "AMD", "AMD"),
+        ),
+        alerts=AlertRules(),
+        source="file",
+    )
+    with pytest.raises(WatchlistError):
+        save_watchlist(duplicate, path)
+    assert path.read_text(encoding="utf-8") == original
+    assert not path.with_name("watchlist.toml.bak").exists()
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.asyncio
+async def test_headless_modal_add_edit_remove_and_escape_pt_labels(tmp_path):
+    path = tmp_path / "watchlist.toml"
+    original_watchlist = _custom_watchlist()
+    saved = []
+
+    async def on_saved(watchlist, backup):
+        saved.append((watchlist, backup))
+
+    async def open_modal(action="edit", selected_key=None):
+        modal = WatchlistEditorScreen(
+            original_watchlist,
+            on_saved,
+            path=path,
+            action=action,
+            selected_key=selected_key,
+        )
+        app = _EditorApp(modal)
+        return modal, app
+
+    modal, app = await open_modal("add")
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        container = modal.query_one("#editor-container")
+        assert container.size.height <= 22
+        assert container.size.width <= 80
+        assert "Editor da watchlist" in _plain(modal.query_one("#editor-title", Static))
+        assert "Comentários" in _plain(modal.query_one("#editor-note", Static))
+        button_ids = {button.id for button in modal.query(Button)}
+        assert {"editor-add", "editor-update", "editor-remove", "editor-close"} <= button_ids
+
+        modal.query_one("#editor-key", Input).value = "cardano"
+        modal.query_one("#editor-name", Input).value = "Cardano"
+        modal.query_one("#editor-ticker", Input).value = "ADA"
+        assert await modal.submit_add() is True
+        await pilot.pause()
+        assert len(saved) == 1
+        assert saved[0][1] is None
+        assert path.exists()
+        assert not modal.is_active
+
+    # reopen edit on a saved file with comment, edit ticker/name and remove
+    path.write_text(
+        "# keep me? no\n" + path.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    loaded = load_watchlist(path)
+    assert loaded.error is None
+
+    saved.clear()
+    modal = WatchlistEditorScreen(
+        loaded, on_saved, path=path, action="edit", selected_key="cardano"
+    )
+    app = _EditorApp(modal)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        assert modal.query_one("#editor-key", Input).value == "cardano"
+        modal.query_one("#editor-ticker", Input).value = "ADA2"
+        modal.query_one("#editor-name", Input).value = "Cardano Two"
+        assert await modal.submit_update() is True
+        await pilot.pause()
+        assert len(saved) == 1
+        assert saved[0][1] == path.with_name("watchlist.toml.bak")
+        assert "# keep me? no" not in path.read_text(encoding="utf-8")
+        assert "# keep me? no" in saved[0][1].read_text(encoding="utf-8")
+
+    loaded = load_watchlist(path)
+    saved.clear()
+    modal = WatchlistEditorScreen(
+        loaded, on_saved, path=path, action="remove", selected_key="cardano"
+    )
+    app = _EditorApp(modal)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        assert await modal.submit_remove() is True
+        await pilot.pause()
+        assert len(saved) == 1
+    final = load_watchlist(path)
+    assert final.error is None
+    assert "cardano" not in [spec.key for spec in final.all_specs()]
+
+    # Escape cancels without changing the file
+    original_text = path.read_text(encoding="utf-8")
+    modal = WatchlistEditorScreen(
+        final, on_saved, path=path, action="edit"
+    )
+    app = _EditorApp(modal)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not modal.is_active
+    assert path.read_text(encoding="utf-8") == original_text
+
+
+@pytest.mark.asyncio
+async def test_headless_modal_invalid_input_shows_error_and_keeps_file(tmp_path):
+    path = tmp_path / "watchlist.toml"
+    save_watchlist(_custom_watchlist(), path)
+    original = path.read_text(encoding="utf-8")
+    saved = []
+
+    async def on_saved(watchlist, backup):
+        saved.append((watchlist, backup))
+
+    loaded = load_watchlist(path)
+    modal = WatchlistEditorScreen(loaded, on_saved, path=path, action="add")
+    app = _EditorApp(modal)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        modal.query_one("#editor-key", Input).value = "bitcoin"
+        assert await modal.submit_add() is False
+        await pilot.pause()
+        error = _plain(modal.query_one("#editor-error", Static))
+        assert "bitcoin" in error
+        assert saved == []
+        assert path.read_text(encoding="utf-8") == original
+
+        modal.query_one("#editor-key", Input).value = "cardano"
+        modal.query_one("#editor-ticker", Input).value = "TOO-LONG-TICKER"
+        assert await modal.submit_add() is False
+        assert path.read_text(encoding="utf-8") == original
+
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x", encoding="utf-8")
+    blocked_path = blocker / "watchlist.toml"
+    modal_oserror = WatchlistEditorScreen(
+        _custom_watchlist(), on_saved, path=blocked_path, action="add"
+    )
+    app_oserror = _EditorApp(modal_oserror)
+    async with app_oserror.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        modal_oserror.query_one("#editor-key", Input).value = "cardano"
+        assert await modal_oserror.submit_add() is False
+        error = _plain(modal_oserror.query_one("#editor-error", Static))
+        assert "não foi possível guardar" in error
+        assert not blocked_path.exists()
+        assert saved == []
+
+    # removing the last asset is rejected and leaves the file unchanged
+    single = Watchlist(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),),
+        stocks=(),
+        alerts=AlertRules(),
+        source="file",
+    )
+    single_path = tmp_path / "single.toml"
+    save_watchlist(single, single_path)
+    original_single = single_path.read_text(encoding="utf-8")
+    modal2 = WatchlistEditorScreen(single, on_saved, path=single_path, action="remove")
+    app2 = _EditorApp(modal2)
+    async with app2.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        assert await modal2.submit_remove() is False
+        await pilot.pause()
+        assert single_path.read_text(encoding="utf-8") == original_single
+        assert _plain(modal2.query_one("#editor-error", Static))
+
+
+@pytest.mark.asyncio
+async def test_headless_modal_edit_stock_loads_kind_and_keeps_derived_ticker(tmp_path):
+    path = tmp_path / "watchlist.toml"
+    save_watchlist(_custom_watchlist(), path)
+    loaded = load_watchlist(path)
+    saved = []
+
+    async def on_saved(watchlist, backup):
+        saved.append((watchlist, backup))
+
+    modal = WatchlistEditorScreen(
+        loaded, on_saved, path=path, action="edit", selected_key="AMD"
+    )
+    app = _EditorApp(modal)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        assert modal.query_one("#editor-kind", Select).value == "stock"
+        assert modal.query_one("#editor-ticker", Input).disabled is True
+        assert modal.query_one("#editor-key", Input).value == "AMD"
+        modal.query_one("#editor-name", Input).value = "AMD Inc"
+        assert await modal.submit_update() is True
+        await pilot.pause()
+    assert len(saved) == 1
+    reloaded = load_watchlist(path)
+    assert reloaded.error is None
+    assert [(spec.key, spec.ticker, spec.name) for spec in reloaded.stocks] == [
+        ("AMD", "AMD", "AMD Inc")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_headless_edit_screen_refreshes_after_save_and_notifies(tmp_path):
+    path = tmp_path / "watchlist.toml"
+    save_watchlist(_custom_watchlist(), path)
+    loaded = load_watchlist(path)
+    service = _EditorService(loaded)
+    screen = DashboardScreen(service=service, watchlist_path=path)
+    notices = []
+    screen.notify = lambda message, **kwargs: notices.append((message, kwargs))
+
+    app = _EditorApp(screen)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        assert set(screen._cards) == {"bitcoin", "solana", "AMD"}
+        screen.open_watchlist_editor("add")
+        await pilot.pause()
+        editor = app.screen
+        assert isinstance(editor, WatchlistEditorScreen)
+        editor.query_one("#editor-kind", Select).value = "psi20"
+        await pilot.pause()
+        editor.query_one("#editor-key", Input).value = "galp.ls"
+        editor.query_one("#editor-name", Input).value = "Galp"
+        assert await editor.submit_add() is True
+        await pilot.pause()
+        await pilot.pause()
+        assert len(service.saved) == 1
+        assert set(screen._cards) == {"bitcoin", "solana", "AMD", "GALP.LS"}
+        assert any("Watchlist guardada" in msg for msg, _ in notices)
+        assert any("Comentários" in msg for msg, _ in notices)
+        assert path.with_name("watchlist.toml.bak").exists()
+        assert load_watchlist(path).error is None
+
+
+def test_editor_labels_and_command_palette_strings_pt_and_en():
+    assert i18n.t("cmd_add_asset_title") == "Adicionar ativo"
+    assert i18n.t("cmd_edit_asset_title") == "Editar ativo"
+    assert i18n.t("cmd_remove_asset_title") == "Remover ativo"
+    assert i18n.t("wl_editor_title") == "Editor da watchlist"
+    assert "Comentários" in i18n.t("wl_editor_note")
+    assert i18n.t("wl_last_asset").startswith("não é possível remover")
+    assert i18n.t("wl_invalid_kind", kind="x") == "tipo de ativo inválido: x"
+
+    i18n.set_language(i18n.LANGUAGE_EN)
+    try:
+        assert i18n.t("cmd_add_asset_title") == "Add asset"
+        assert i18n.t("cmd_edit_asset_title") == "Edit asset"
+        assert i18n.t("cmd_remove_asset_title") == "Remove asset"
+        assert i18n.t("wl_editor_title") == "Watchlist editor"
+        assert "comments" in i18n.t("wl_editor_note").lower()
+        assert i18n.t("wl_last_asset").startswith("cannot remove")
+        assert i18n.t("wl_invalid_kind", kind="x") == "invalid asset kind: x"
+        assert "Comments are not kept" in i18n.t(
+            "wl_editor_saved_new", path="p"
+        )
+    finally:
+        i18n.set_language(i18n.LANGUAGE_PT_PT)
+
+
+@pytest.mark.asyncio
+async def test_headless_modal_english_labels(tmp_path):
+    i18n.set_language(i18n.LANGUAGE_EN)
+    try:
+        path = tmp_path / "watchlist.toml"
+        modal = WatchlistEditorScreen(
+            _custom_watchlist(), lambda w, b: None, path=path, action="add"
+        )
+        app = _EditorApp(modal)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            assert "Watchlist editor" in _plain(
+                modal.query_one("#editor-title", Static)
+            )
+            assert "comments" in _plain(modal.query_one("#editor-note", Static)).lower()
+            assert modal.query_one("#editor-kind", Select)._options
+            assert modal.query_one("#editor-key", Input).placeholder == (
+                "e.g. bitcoin or NVDA"
+            )
+    finally:
+        i18n.set_language(i18n.LANGUAGE_PT_PT)
+
+
+def test_main_command_palette_has_watchlist_editor_commands():
+    app = main_module.DashboardApp()
+    screen = DashboardScreen(service=_EditorService(_custom_watchlist()))
+    commands = {cmd.title: cmd for cmd in app.get_system_commands(screen)}
+    assert "Adicionar ativo" in commands
+    assert "Editar ativo" in commands
+    assert "Remover ativo" in commands

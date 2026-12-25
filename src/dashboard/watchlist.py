@@ -1,9 +1,12 @@
 """TOML watchlist loading, validation and display metadata."""
 
+import json
 import logging
 import math
+import os
 import re
-from dataclasses import dataclass, field
+import tempfile
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Optional
 
@@ -359,6 +362,267 @@ def _parse_watchlist(data: dict) -> Watchlist:
         alerts=alerts,
         source="file",
     )
+
+
+def _toml_string(value: str) -> str:
+    """Quote a TOML basic string, escaping quotes, backslashes and controls."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _toml_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise WatchlistError(t("wl_must_be_finite", label="value"))
+        return repr(value)
+    return _toml_string(str(value))
+
+
+def serialize_watchlist(watchlist: Watchlist) -> str:
+    """Serialize a watchlist to TOML, including sections and alert settings."""
+    lines: list[str] = []
+    for spec in watchlist.crypto:
+        lines.extend(
+            [
+                "[[crypto]]",
+                f"id = {_toml_string(spec.key)}",
+                f"symbol = {_toml_string(spec.ticker)}",
+                f"name = {_toml_string(spec.name)}",
+                "",
+            ]
+        )
+    for section, specs in (
+        ("stock", watchlist.stocks),
+        ("psi20", watchlist.psi20),
+    ):
+        for spec in specs:
+            lines.extend(
+                [
+                    f"[[{section}]]",
+                    f"symbol = {_toml_string(spec.key)}",
+                    f"name = {_toml_string(spec.name)}",
+                    "",
+                ]
+            )
+    alerts = watchlist.alerts
+    lines.append("[alerts]")
+    for key in (
+        "cooldown_minutes",
+        "percent_change_abs",
+        "rsi_high",
+        "rsi_low",
+        "signal_change",
+        "ema_cross",
+        "first_cycle_baseline",
+        "baseline_max_age_hours",
+    ):
+        lines.append(f"{key} = {_toml_value(getattr(alerts, key))}")
+    for rule in alerts.asset_rules:
+        lines.extend(["", "[[alerts.asset]]", f"asset = {_toml_string(rule.asset)}"])
+        if rule.price_above is not None:
+            lines.append(f"price_above = {_toml_value(rule.price_above)}")
+        if rule.price_below is not None:
+            lines.append(f"price_below = {_toml_value(rule.price_below)}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def save_watchlist(
+    watchlist: Watchlist, path: Optional[Path] = None
+) -> Watchlist:
+    """Validate, back up the previous file and atomically replace the TOML file.
+
+    The new content is written to a temp file in the same directory and parsed
+    back with `_parse_watchlist` before `os.replace`. If the target exists, its
+    previous contents are copied to `<name>.bak` before replacing it. Returns
+    the parsed watchlist.
+    """
+    config_path = Path(path) if path is not None else default_watchlist_path()
+    content = serialize_watchlist(watchlist)
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=config_path.parent,
+            prefix=f".{config_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            parsed = _parse_watchlist(
+                tomllib.loads(tmp_path.read_text(encoding="utf-8"))
+            )
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            raise WatchlistError(t("wl_write_validation_error", error=exc)) from exc
+        if config_path.exists():
+            backup = config_path.with_name(config_path.name + ".bak")
+            backup.write_bytes(config_path.read_bytes())
+        os.replace(tmp_path, config_path)
+        tmp_path = None
+        return parsed
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def _editor_field(value: Any, label: str, validator) -> Optional[str]:
+    """Validate an optional editor field; empty values fall back to defaults."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise WatchlistError(t("wl_must_be_string", label=label))
+    text = value.strip()
+    return validator(text, label) if text else None
+
+
+def _editor_spec(kind: str, key: Any, ticker: Any, name: Any) -> AssetSpec:
+    """Build a validated AssetSpec using the same rules as TOML entries."""
+    if kind not in ("crypto", "stock", "psi20"):
+        raise WatchlistError(t("wl_invalid_kind", kind=kind))
+    if kind == "crypto":
+        normalized = _validate_key(key, "asset.id", upper=False)
+    else:
+        normalized = _validate_key(key, "asset.symbol", upper=True)
+    default_ticker = ASSET_TICKERS.get(normalized.lower(), normalized.upper())[
+        :MAX_TICKER_LENGTH
+    ]
+    validated_ticker = _editor_field(ticker, "asset.symbol", _validate_ticker)
+    ticker_value = (
+        validated_ticker if kind == "crypto" and validated_ticker else default_ticker
+    )
+    validated_name = _editor_field(name, "asset.name", _validate_name)
+    default_name = ticker_value if kind == "crypto" else default_ticker
+    return AssetSpec(
+        key=normalized,
+        kind="crypto" if kind == "crypto" else "stock",
+        ticker=ticker_value,
+        name=validated_name or ASSET_NAMES.get(normalized.lower(), default_name),
+    )
+
+
+def _find_section(watchlist: Watchlist, key: str) -> tuple[Optional[str], int, AssetSpec]:
+    lowered = key.lower()
+    for section in ("crypto", "stocks", "psi20"):
+        for index, spec in enumerate(getattr(watchlist, section)):
+            if spec.key.lower() == lowered:
+                return section, index, spec
+    raise WatchlistError(t("wl_asset_missing", key=key))
+
+
+def _ensure_unique(
+    watchlist: Watchlist, key: str, *, ignore_key: Optional[str] = None
+) -> None:
+    lowered = key.lower()
+    ignored = ignore_key.lower() if ignore_key is not None else None
+    for spec in watchlist.all_specs():
+        if ignored is not None and spec.key.lower() == ignored:
+            continue
+        if spec.key.lower() == lowered:
+            raise WatchlistError(t("wl_duplicate_asset", key=key))
+
+
+def _copy_sections(watchlist: Watchlist) -> dict[str, list[AssetSpec]]:
+    return {
+        name: list(getattr(watchlist, name))
+        for name in ("crypto", "stocks", "psi20")
+    }
+
+
+def _with_sections(
+    watchlist: Watchlist,
+    sections: dict[str, list[AssetSpec]],
+    alerts: AlertRules,
+) -> Watchlist:
+    return replace(
+        watchlist,
+        crypto=tuple(sections["crypto"]),
+        stocks=tuple(sections["stocks"]),
+        psi20=tuple(sections["psi20"]),
+        alerts=alerts,
+        source="file",
+        error=None,
+    )
+
+
+def add_asset(
+    watchlist: Watchlist, kind: str, key: Any, ticker: Any = "", name: Any = ""
+) -> Watchlist:
+    """Return a copy of the watchlist with a validated asset appended."""
+    spec = _editor_spec(kind, key, ticker, name)
+    _ensure_unique(watchlist, spec.key)
+    crypto, stocks, psi20 = watchlist.crypto, watchlist.stocks, watchlist.psi20
+    if kind == "crypto":
+        crypto = crypto + (spec,)
+    elif kind == "stock":
+        stocks = stocks + (spec,)
+    else:
+        psi20 = psi20 + (spec,)
+    return replace(
+        watchlist,
+        crypto=crypto,
+        stocks=stocks,
+        psi20=psi20,
+        source="file",
+        error=None,
+    )
+
+
+def edit_asset(
+    watchlist: Watchlist,
+    old_key: str,
+    kind: str,
+    key: Any,
+    ticker: Any = "",
+    name: Any = "",
+) -> Watchlist:
+    """Return a copy with an asset edited; moves sections and alert rules."""
+    section, index, old_spec = _find_section(watchlist, old_key)
+    spec = _editor_spec(kind, key, ticker, name)
+    _ensure_unique(watchlist, spec.key, ignore_key=old_spec.key)
+    sections = _copy_sections(watchlist)
+    sections[section].pop(index)
+    target = {"crypto": "crypto", "stock": "stocks", "psi20": "psi20"}[kind]
+    if target == section:
+        sections[target].insert(index, spec)
+    else:
+        sections[target].append(spec)
+    rules = tuple(
+        replace(rule, asset=spec.key)
+        if rule.asset.lower() == old_spec.key.lower()
+        else rule
+        for rule in watchlist.alerts.asset_rules
+    )
+    alerts = replace(watchlist.alerts, asset_rules=rules)
+    return _with_sections(watchlist, sections, alerts)
+
+
+def remove_asset(watchlist: Watchlist, key: str) -> Watchlist:
+    """Return a copy without the asset and its per-asset alert rules."""
+    section, index, spec = _find_section(watchlist, key)
+    if len(watchlist.all_specs()) <= 1:
+        raise WatchlistError(t("wl_last_asset"))
+    sections = _copy_sections(watchlist)
+    sections[section].pop(index)
+    rules = tuple(
+        rule
+        for rule in watchlist.alerts.asset_rules
+        if rule.asset.lower() != spec.key.lower()
+    )
+    alerts = replace(watchlist.alerts, asset_rules=rules)
+    return _with_sections(watchlist, sections, alerts)
 
 
 def load_watchlist(path: Optional[Path] = None) -> Watchlist:

@@ -183,3 +183,72 @@ Footer > .footer--key {
 Footer > .footer--description {
     color: #94a3b8;
 }
+
+/* Watchlist editor modal */
+WatchlistEditorScreen {
+    align: center middle;
+}
+
+#editor-container {
+    width: 76;
+    max-width: 100%;
+    height: auto;
+    max-height: 22;
+    padding: 1 2;
+    background: #0b1220;
+    border: round #22d3ee;
+}
+
+#editor-title {
+    height: 1;
+    color: #22d3ee;
+    text-style: bold;
+}
+
+#editor-note {
+    height: auto;
+    max-height: 2;
+    color: #94a3b8;
+}
+
+.editor-row {
+    height: 1;
+}
+
+.editor-label {
+    width: 20;
+    height: 1;
+    color: #94a3b8;
+}
+
+#editor-container Select,
+#editor-container Input {
+    width: 1fr;
+    height: 1;
+    border: none;
+    padding: 0 1;
+    background: #05070d;
+    color: #e2e8f0;
+}
+
+#editor-container Select:focus,
+#editor-container Input:focus {
+    background: #102a3a;
+}
+
+#editor-error {
+    height: auto;
+    max-height: 2;
+    color: #ff6b6b;
+}
+
+#editor-buttons {
+    height: 3;
+}
+
+#editor-buttons Button {
+    height: 3;
+    min-width: 10;
+    padding: 0 1;
+    margin: 0 1 0 0;
+}

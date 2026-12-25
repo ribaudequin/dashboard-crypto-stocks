@@ -39,6 +39,21 @@ _CATALOG: dict[str, tuple[str, str]] = {
     "footer_sort": ("Ordenar", "Sort"),
     "footer_palette": ("paleta", "palette"),
     # Command palette
+    "cmd_add_asset_title": ("Adicionar ativo", "Add asset"),
+    "cmd_add_asset_help": (
+        "Abrir o editor da watchlist para adicionar um ativo",
+        "Open the watchlist editor to add an asset",
+    ),
+    "cmd_edit_asset_title": ("Editar ativo", "Edit asset"),
+    "cmd_edit_asset_help": (
+        "Abrir o editor da watchlist para editar um ativo",
+        "Open the watchlist editor to edit an asset",
+    ),
+    "cmd_remove_asset_title": ("Remover ativo", "Remove asset"),
+    "cmd_remove_asset_help": (
+        "Abrir o editor da watchlist para remover um ativo",
+        "Open the watchlist editor to remove an asset",
+    ),
     "cmd_quit_title": ("Sair da aplicação", "Quit the application"),
     "cmd_quit_help": (
         "Sair da aplicação o mais rapidamente possível",
@@ -555,6 +570,62 @@ _CATALOG: dict[str, tuple[str, str]] = {
     "wl_empty": (
         "a lista tem de conter pelo menos uma criptomoeda ou ação",
         "watchlist must contain at least one crypto or stock asset",
+    ),
+    "wl_invalid_kind": (
+        "tipo de ativo inválido: {kind}",
+        "invalid asset kind: {kind}",
+    ),
+    "wl_asset_missing": (
+        "ativo não encontrado: {key}",
+        "asset not found: {key}",
+    ),
+    "wl_last_asset": (
+        "não é possível remover o último ativo da watchlist",
+        "cannot remove the last asset from the watchlist",
+    ),
+    "wl_write_validation_error": (
+        "a watchlist gerada não é válida: {error}",
+        "generated watchlist is not valid: {error}",
+    ),
+    "wl_save_error": (
+        "não foi possível guardar a watchlist: {error}",
+        "could not save the watchlist: {error}",
+    ),
+    "wl_editor_title": ("Editor da watchlist", "Watchlist editor"),
+    "wl_editor_note": (
+        "Comentários e formatação do ficheiro não são mantidos; é guardada uma cópia .bak.",
+        "File comments and layout are not kept; a .bak copy is saved.",
+    ),
+    "wl_editor_existing": ("Ativo", "Asset"),
+    "wl_editor_new": ("Novo ativo", "New asset"),
+    "wl_editor_kind": ("Tipo", "Kind"),
+    "wl_kind_crypto": ("Cripto", "Crypto"),
+    "wl_kind_stock": ("Ação EUA", "US stock"),
+    "wl_kind_psi20": ("PSI-20", "PSI-20"),
+    "wl_editor_key": ("Chave / ID", "Key / ID"),
+    "wl_editor_ticker": ("Ticker (cripto)", "Ticker (crypto)"),
+    "wl_editor_ticker_auto": ("automático", "automatic"),
+    "wl_editor_name": ("Nome (opcional)", "Name (optional)"),
+    "wl_editor_key_placeholder": (
+        "ex.: bitcoin ou NVDA",
+        "e.g. bitcoin or NVDA",
+    ),
+    "wl_editor_name_placeholder": ("opcional", "optional"),
+    "wl_editor_add": ("Adicionar", "Add"),
+    "wl_editor_update": ("Guardar", "Save"),
+    "wl_editor_remove": ("Remover", "Remove"),
+    "wl_editor_close": ("Fechar", "Close"),
+    "wl_editor_select_asset": (
+        "selecione um ativo existente",
+        "select an existing asset",
+    ),
+    "wl_editor_saved": (
+        "Watchlist guardada em {path}; cópia anterior em {backup}. Comentários não são mantidos.",
+        "Watchlist saved to {path}; previous copy at {backup}. Comments are not kept.",
+    ),
+    "wl_editor_saved_new": (
+        "Watchlist guardada em {path}. Comentários não são mantidos.",
+        "Watchlist saved to {path}. Comments are not kept.",
     ),
 }
 

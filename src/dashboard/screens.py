@@ -23,6 +23,7 @@ from dashboard.config import (
     INITIAL_REFRESH_DELAY_MAX_SECONDS,
     REFRESH_INTERVAL_SECONDS,
     REFRESH_JITTER_SECONDS,
+    default_watchlist_path,
 )
 from dashboard.detail import build_detail_screen
 from dashboard.i18n import t
@@ -36,6 +37,7 @@ from dashboard.markets import (
 )
 from dashboard.service import DashboardService
 from dashboard.watchlist import AssetSpec, Watchlist, default_watchlist, load_watchlist
+from dashboard.watchlist_editor import WatchlistEditorScreen
 from dashboard.widgets import (
     AssetCard,
     AssetRow,
@@ -709,6 +711,39 @@ class DashboardScreen(Screen):
         if self._filter:
             status.append("   ·   " + t("status_filter", query=self._filter), style=COLOR_WARN)
         self._status.update(status)
+
+    def _watchlist_file_path(self) -> Path:
+        if self._watchlist_path is not None:
+            return self._watchlist_path
+        return default_watchlist_path()
+
+    def open_watchlist_editor(self, action: str = "edit") -> None:
+        """Open the watchlist editor modal for add, edit or remove."""
+        path = self._watchlist_file_path()
+        self.app.push_screen(
+            WatchlistEditorScreen(
+                self._watchlist(),
+                self._handle_watchlist_saved,
+                path=path,
+                action=action,
+                selected_key=self.selected_key,
+            )
+        )
+
+    async def _handle_watchlist_saved(
+        self, watchlist: Watchlist, backup: Optional[Path]
+    ) -> None:
+        setter = getattr(self._service, "set_watchlist", None)
+        if callable(setter):
+            await setter(watchlist)
+        await self._request_rebuild()
+        self._update_status()
+        path = self._watchlist_file_path()
+        if backup is not None:
+            message = t("wl_editor_saved", path=path, backup=backup)
+        else:
+            message = t("wl_editor_saved_new", path=path)
+        self.notify(message, timeout=6)
 
     async def action_refresh(self) -> None:
         """Trigger a manual refresh."""

@@ -138,6 +138,21 @@ class DashboardApp(App):
                 self.action_change_theme,
             )
         yield SystemCommand(
+            t("cmd_add_asset_title"),
+            t("cmd_add_asset_help"),
+            self._open_add_asset_editor,
+        )
+        yield SystemCommand(
+            t("cmd_edit_asset_title"),
+            t("cmd_edit_asset_help"),
+            self._open_edit_asset_editor,
+        )
+        yield SystemCommand(
+            t("cmd_remove_asset_title"),
+            t("cmd_remove_asset_help"),
+            self._open_remove_asset_editor,
+        )
+        yield SystemCommand(
             t("cmd_lang_pt_title"),
             t("cmd_lang_pt_help"),
             self._select_portuguese,
@@ -181,6 +196,22 @@ class DashboardApp(App):
             t("cmd_screenshot_help"),
             self.deliver_screenshot,
         )
+
+    async def _open_add_asset_editor(self) -> None:
+        self.action_open_watchlist_editor("add")
+
+    async def _open_edit_asset_editor(self) -> None:
+        self.action_open_watchlist_editor("edit")
+
+    async def _open_remove_asset_editor(self) -> None:
+        self.action_open_watchlist_editor("remove")
+
+    def action_open_watchlist_editor(self, action: str = "edit") -> None:
+        """Open the watchlist editor modal from the command palette."""
+        screen = self.screen
+        opener = getattr(screen, "open_watchlist_editor", None)
+        if callable(opener):
+            opener(action)
 
     async def _select_portuguese(self) -> None:
         await self.action_set_language(LANGUAGE_PT_PT)
