@@ -131,6 +131,9 @@ signal_change = true
 ema_cross = true
 first_cycle_baseline = true
 baseline_max_age_hours = 24
+market_open = false
+market_close = false
+early_close = false
 
 [[alerts.asset]]
 asset = "bitcoin"       # must match a watchlist key (case-insensitive)
@@ -138,7 +141,7 @@ price_above = 100000
 price_below = 90000
 ```
 
-Rules: asset keys are unique case-insensitively across `crypto`, `stock` and `psi20`; one or more sections may be empty, but all empty is invalid; unknown alert asset references and invalid ticker/name/alert values invalidate the file. Omit `[alerts]` to use the defaults above.
+Rules: asset keys are unique case-insensitively across `crypto`, `stock` and `psi20`; one or more sections may be empty, but all empty is invalid; unknown alert asset references and invalid ticker/name/alert values invalidate the file. Omit `[alerts]` to use the defaults above. The three market flags default to `false` and are omitted when saving unless enabled.
 
 ## Snapshot export
 
@@ -161,6 +164,8 @@ Alerts run inside the service after each successful refresh cycle (never from th
 - The first cycle with no previous snapshot, or with one older than `baseline_max_age_hours`, is a baseline cycle: state is saved but no alerts fire. A restart within 24 h resumes from the stored snapshot. Set `first_cycle_baseline = false` to evaluate the very first cycle.
 - Cooldown is per `(asset, rule)` (`cooldown_minutes`), persisted in SQLite (`alerts` / `alert_state` tables, schema v3), and survives restarts. If the database cannot be opened, the same state is kept in memory for the session.
 - One summary notification per alerting cycle is sent with `notify-send` (title `Dashboard: N alert(s)` in English or `Painel: N alerta(s)` in Portuguese, body up to 5 lines). If `notify-send` is missing or fails, the dashboard continues normally.
+- Market alerts are opt-in with `market_open`, `market_close` and `early_close` (all default `false`). They cover each market present in the watchlist (`us` for `[[stock]]` and non-`.LS` symbols, `lisbon` for `[[psi20]]` / `.LS`), use exchange-local dates with DST, holidays and early closes, and fire only when the previous observed state is from the same exchange-local date. Opening after a weekend or holiday, or starting the app after days closed, does not fire a false open or close. Early-close days fire `early_close` once instead of `market_close` when enabled; if only `market_close` is enabled, it fires once at the early close.
+- Market alert state is stored in the SQLite `meta` table under `market_alert:<market>` (JSON with date, open flag, reason, event attempts and sent flag) and kept in memory if the database is unavailable. State dated more than 7 days ago is pruned. Each transition sends its own notification (title `Market: 1 alert(s)` / `Mercado: 1 alerta(s)`), separate from asset alerts and their cooldown. A failed notification is retried once on the next cycle of the same date, then marked failed. No market alert fires for time while the app was closed.
 - In the UI, alerted rows/cards get an amber highlight, cleared on the next cycle without alerts, and a toast is shown once per alerting cycle.
 
 ## Asset detail view

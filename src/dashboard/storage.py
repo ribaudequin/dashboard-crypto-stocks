@@ -935,6 +935,13 @@ class HistoryStore:
                     (key, str(value)),
                 )
 
+    def delete_meta(self, key: str) -> None:
+        """Delete one meta value if it exists."""
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                conn.execute("DELETE FROM meta WHERE key = ?", (key,))
+
 
 def open_default_store() -> Optional[HistoryStore]:
     """Open history at the state path, then temp fallback, else None."""

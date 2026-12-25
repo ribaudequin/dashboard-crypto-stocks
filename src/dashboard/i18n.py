@@ -325,6 +325,24 @@ _CATALOG: dict[str, tuple[str, str]] = {
         "Painel: {count} alerta(s)",
         "Dashboard: {count} alert(s)",
     ),
+    "notify_market_title": (
+        "Mercado: {count} alerta(s)",
+        "Market: {count} alert(s)",
+    ),
+    "market_name_us": ("EUA", "US"),
+    "market_name_lisbon": ("Lisboa", "Lisbon"),
+    "alert_market_open": (
+        "{market}: mercado aberto",
+        "{market}: market open",
+    ),
+    "alert_market_close": (
+        "{market}: mercado fechado",
+        "{market}: market closed",
+    ),
+    "alert_market_early_close": (
+        "{market}: fecho antecipado",
+        "{market}: early close",
+    ),
     # Backtest CLI
     "bt_warning": (
         "Aviso: o desempenho passado não é preditivo. "

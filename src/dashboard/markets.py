@@ -231,6 +231,12 @@ def _next_open(
     return None
 
 
+def exchange_local_date(market: str, now: Optional[datetime] = None) -> date:
+    """Return the exchange-local calendar date for a UTC instant."""
+    tz, _, _ = _market_spec(market)
+    return (now or datetime.now(timezone.utc)).astimezone(tz).date()
+
+
 def market_status(market: str, now: Optional[datetime] = None) -> MarketStatus:
     """Return whether a market is open, why it is closed and when it changes."""
     tz, start, regular_close = _market_spec(market)

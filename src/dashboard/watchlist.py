@@ -43,6 +43,9 @@ _ALERT_GLOBAL_FIELDS = {
     "ema_cross",
     "first_cycle_baseline",
     "baseline_max_age_hours",
+    "market_open",
+    "market_close",
+    "early_close",
 }
 _ALERT_FIELDS = _ALERT_GLOBAL_FIELDS | {"asset"}
 _ALERT_ASSET_FIELDS = {"asset", "price_above", "price_below"}
@@ -84,6 +87,9 @@ class AlertRules:
     first_cycle_baseline: bool = True
     baseline_max_age_hours: float = 24.0
     asset_rules: tuple[AssetAlertRule, ...] = ()
+    market_open: bool = False
+    market_close: bool = False
+    early_close: bool = False
 
 
 @dataclass(frozen=True)
@@ -359,6 +365,15 @@ def _parse_alerts(data: dict, all_specs: tuple[AssetSpec, ...]) -> AlertRules:
         ),
         baseline_max_age_hours=baseline_age,
         asset_rules=tuple(rules),
+        market_open=_validate_bool(
+            raw.get("market_open", False), "alerts.market_open"
+        ),
+        market_close=_validate_bool(
+            raw.get("market_close", False), "alerts.market_close"
+        ),
+        early_close=_validate_bool(
+            raw.get("early_close", False), "alerts.early_close"
+        ),
     )
 
 
@@ -438,6 +453,9 @@ def serialize_watchlist(watchlist: Watchlist) -> str:
         "baseline_max_age_hours",
     ):
         lines.append(f"{key} = {_toml_value(getattr(alerts, key))}")
+    for key in ("market_open", "market_close", "early_close"):
+        if getattr(alerts, key):
+            lines.append(f"{key} = true")
     for rule in alerts.asset_rules:
         lines.extend(["", "[[alerts.asset]]", f"asset = {_toml_string(rule.asset)}"])
         if rule.price_above is not None:

@@ -7,14 +7,14 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional, Sequence
 
 from dashboard.alerts import Alert, AlertEngine, AlertState
 from dashboard.analysis import IndicatorSet, compute_indicators
 from dashboard.api.coingecko import fetch_crypto_quotes
 from dashboard.api.yfinance import fetch_stock_quotes
-from dashboard.i18n import error_reason_key
+from dashboard.i18n import error_reason_key, t
 from dashboard.config import (
     BACKOFF_BASE_SECONDS,
     CIRCUIT_BREAKER_RESET_SECONDS,
@@ -27,7 +27,14 @@ from dashboard.config import (
     MAX_RETRIES,
     YAHOO_DELAY_BETWEEN_REQUESTS_SECONDS,
 )
-from dashboard.markets import market_for_symbol, market_is_open
+from dashboard.markets import (
+    REASON_EARLY_CLOSE,
+    MarketStatus,
+    exchange_local_date,
+    market_for_symbol,
+    market_is_open,
+    market_status,
+)
 from dashboard.models import Quote
 from dashboard.notifications import format_summary, send_desktop
 from dashboard.series import (
@@ -46,7 +53,7 @@ from dashboard.storage import (
     open_default_store,
     seed_marker_is_due,
 )
-from dashboard.watchlist import AssetSpec, Watchlist, default_watchlist
+from dashboard.watchlist import AlertRules, AssetSpec, Watchlist, default_watchlist
 
 MAX_PRICE_HISTORY = 60  # keep last 60 canonical bars per asset in memory
 REFRESH_CYCLE_TIMEOUT_SECONDS = 120  # watchdog: abort cycle if it takes longer
@@ -74,6 +81,24 @@ class ServiceState:
     _last_cycle_start: Optional[float] = None
     _last_cycle_end: Optional[float] = None
     _cycle_in_progress: bool = False
+
+
+@dataclass(frozen=True)
+class MarketAlert:
+    """One market open/close notification event (separate from asset alerts)."""
+
+    market: str
+    event: str
+    message: str
+    ts: int
+
+
+MARKET_EVENT_OPEN = "open"
+MARKET_EVENT_CLOSE = "close"
+MARKET_EVENT_EARLY_CLOSE = "early_close"
+MARKET_ALERT_META_PREFIX = "market_alert:"
+MARKET_ALERT_RETENTION_DAYS = 7
+MARKET_ALERT_MAX_ATTEMPTS = 2
 
 
 @dataclass(frozen=True)
@@ -155,6 +180,67 @@ def _read_alert_context_sync(
     return snapshots, states
 
 
+def _parse_market_alert_state(raw: Optional[str]) -> Optional[dict[str, Any]]:
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _read_market_alert_states_sync(
+    store: HistoryStore, cutoffs: dict[str, str]
+) -> dict[str, Optional[dict[str, Any]]]:
+    """Read per-market state and prune keys dated before each cutoff."""
+    result: dict[str, Optional[dict[str, Any]]] = {}
+    for market, cutoff in cutoffs.items():
+        key = f"{MARKET_ALERT_META_PREFIX}{market}"
+        state = _parse_market_alert_state(store.get_meta(key))
+        if state is not None:
+            state_date = state.get("date")
+            if isinstance(state_date, str) and state_date < cutoff:
+                store.delete_meta(key)
+                state = None
+        result[market] = state
+    return result
+
+
+def _write_market_alert_state_sync(
+    store: HistoryStore, market: str, payload: str
+) -> None:
+    store.set_meta(f"{MARKET_ALERT_META_PREFIX}{market}", payload)
+
+
+def _market_alert_message(market: str, event: str) -> str:
+    name = t(f"market_name_{market}")
+    if event == MARKET_EVENT_OPEN:
+        return t("alert_market_open", market=name)
+    if event == MARKET_EVENT_EARLY_CLOSE:
+        return t("alert_market_early_close", market=name)
+    return t("alert_market_close", market=name)
+
+
+def _market_transition_event(
+    prev_open: Any, status: MarketStatus, rules: AlertRules
+) -> Optional[str]:
+    """Map an observed open/closed edge to the configured market event."""
+    if not isinstance(prev_open, bool):
+        return None
+    if not prev_open and status.is_open:
+        return MARKET_EVENT_OPEN if rules.market_open else None
+    if prev_open and not status.is_open:
+        if (
+            status.early_close
+            and status.reason == REASON_EARLY_CLOSE
+            and rules.early_close
+        ):
+            return MARKET_EVENT_EARLY_CLOSE
+        return MARKET_EVENT_CLOSE if rules.market_close else None
+    return None
+
+
 def _prune_sync(store: HistoryStore, now_ts: int) -> None:
     store.prune_if_due(now_ts, retention_days=HISTORY_RETENTION_DAYS)
 
@@ -189,6 +275,8 @@ class DashboardService:
         self._last_cycle_alerts: list[Alert] = []
         self._alerted_assets: frozenset[str] = frozenset()
         self._last_alert_cycle_id = 0
+        self._market_alert_states: dict[str, dict[str, Any]] = {}
+        self._last_market_alerts: list[MarketAlert] = []
 
     @property
     def watchlist(self) -> Watchlist:
@@ -214,6 +302,11 @@ class DashboardService:
     def last_alert_cycle_id(self) -> int:
         """Monotonic id of the most recent evaluated cycle (for toast dedupe)."""
         return self._last_alert_cycle_id
+
+    @property
+    def last_market_alerts(self) -> list[MarketAlert]:
+        """Market open/close alerts delivered in the most recent cycle."""
+        return list(self._last_market_alerts)
 
     def _apply_spec_metadata(self, spec: Optional[AssetSpec], quote: Quote) -> Quote:
         """Copy display ticker/name from the watchlist onto a quote."""
@@ -571,6 +664,7 @@ class DashboardService:
         self._last_alert_cycle_id += 1
         if alerts:
             await self._notify_alerts(alerts)
+        await self._process_market_alerts(cycle_now, cycle_ts, watchlist)
 
     async def _load_alert_context(
         self, keys: Sequence[str], cycle_ts: int
@@ -601,15 +695,146 @@ class DashboardService:
                 ema_gap=data.get("ema_gap"),
             )
 
-    async def _notify_alerts(self, alerts: Sequence[Alert]) -> None:
-        """Send one summary notification; failures never break the cycle."""
-        title, body = format_summary(alerts)
+    async def _send_notification(self, title: str, body: str) -> bool:
+        """Send one notification; return True on success and never raise."""
         try:
             result = self._notifier(title, body)
             if inspect.isawaitable(result):
-                await result
+                result = await result
+            return result is not False
         except Exception as exc:  # noqa: BLE001 - notifications are optional
             logger.warning("Alert notification failed: %s", exc)
+            return False
+
+    async def _notify_alerts(self, alerts: Sequence[Alert]) -> None:
+        """Send one summary notification; failures never break the cycle."""
+        title, body = format_summary(alerts)
+        await self._send_notification(title, body)
+
+    async def _load_market_alert_states(
+        self, markets: Sequence[str], cutoffs: dict[str, str]
+    ) -> dict[str, Optional[dict[str, Any]]]:
+        if self._history_store is not None:
+            result = await self._run_db(
+                _read_market_alert_states_sync, cutoffs
+            )
+            if result is not _NO_STORE:
+                for market in markets:
+                    state = result.get(market)
+                    if state is None:
+                        self._market_alert_states.pop(market, None)
+                    else:
+                        self._market_alert_states[market] = state
+        return {market: self._market_alert_states.get(market) for market in markets}
+
+    async def _save_market_alert_state(
+        self, market: str, state: dict[str, Any]
+    ) -> None:
+        self._market_alert_states[market] = state
+        if self._history_store is not None:
+            payload = json.dumps(state, sort_keys=True)
+            await self._run_db(
+                _write_market_alert_state_sync, market, payload
+            )
+
+    async def _process_market_alerts(
+        self, now: datetime, cycle_ts: int, watchlist: Watchlist
+    ) -> None:
+        """Fire opt-in open/close alerts once per market transition."""
+        rules = watchlist.alerts
+        if not (rules.market_open or rules.market_close or rules.early_close):
+            self._last_market_alerts = []
+            return
+        markets = sorted(
+            {
+                market_for_symbol(spec.key)
+                for spec in watchlist.stocks + watchlist.psi20
+            }
+        )
+        if not markets:
+            self._last_market_alerts = []
+            return
+        cutoffs = {
+            market: (
+                exchange_local_date(market, now)
+                - timedelta(days=MARKET_ALERT_RETENTION_DAYS)
+            ).isoformat()
+            for market in markets
+        }
+        stored = await self._load_market_alert_states(markets, cutoffs)
+        emitted: list[MarketAlert] = []
+        for market in markets:
+            status = market_status(market, now)
+            local_date = exchange_local_date(market, now).isoformat()
+            previous = stored.get(market)
+            prev_date = previous.get("date") if previous else None
+            prev_open = previous.get("is_open") if previous else None
+            prev_reason = previous.get("reason") if previous else None
+            same_date = previous is not None and prev_date == local_date
+            raw_events = previous.get("events") if same_date else None
+            events = dict(raw_events) if isinstance(raw_events, dict) else {}
+            state: dict[str, Any] = {
+                "date": local_date,
+                "is_open": status.is_open,
+                "reason": status.reason,
+                "events": events,
+                "updated_at": cycle_ts,
+            }
+            pending = [
+                event
+                for event, info in events.items()
+                if isinstance(info, dict)
+                and not info.get("sent_ok")
+                and not info.get("failed")
+                and int(info.get("attempts", 0)) < MARKET_ALERT_MAX_ATTEMPTS
+            ]
+            candidate = (
+                _market_transition_event(prev_open, status, rules)
+                if same_date
+                else None
+            )
+            if candidate is not None and candidate not in events:
+                events[candidate] = {
+                    "attempts": 0,
+                    "sent_ok": False,
+                    "failed": False,
+                }
+                pending.append(candidate)
+            for event in pending:
+                info = events[event]
+                info["attempts"] = int(info.get("attempts", 0)) + 1
+            changed = (
+                previous is None
+                or prev_date != local_date
+                or prev_open != status.is_open
+                or prev_reason != status.reason
+            )
+            if pending:
+                await self._save_market_alert_state(market, state)
+                for event in pending:
+                    message = _market_alert_message(market, event)
+                    alert = MarketAlert(
+                        market=market, event=event, message=message, ts=cycle_ts
+                    )
+                    ok = await self._send_notification(
+                        t("notify_market_title", count=1), message
+                    )
+                    info = events[event]
+                    info["sent_ok"] = ok
+                    if not ok and info["attempts"] >= MARKET_ALERT_MAX_ATTEMPTS:
+                        info["failed"] = True
+                    await self._save_market_alert_state(market, state)
+                    if ok:
+                        emitted.append(alert)
+                    else:
+                        logger.warning(
+                            "Market alert notification failed: %s %s",
+                            market,
+                            event,
+                        )
+            elif changed:
+                await self._save_market_alert_state(market, state)
+        self._last_market_alerts = emitted
 
     async def set_watchlist(self, watchlist: Watchlist) -> None:
         """Swap the watchlist after any in-flight cycle, prune removed in-memory state.
@@ -653,6 +878,7 @@ class DashboardService:
                         for key in self._alerted_assets
                         if key in active_keys
                     )
+                    self._last_market_alerts = []
                     for key, state in self._state.assets.items():
                         if state.quote is not None:
                             state.quote = self._apply_spec_metadata(
