@@ -1,10 +1,10 @@
 # Crypto & Stocks Terminal Dashboard
 
-A visually striking terminal (TUI) dashboard showing live prices for a configurable watchlist of cryptocurrencies and stocks, built with Python + Textual. Built-in defaults are 4 cryptocurrencies, 9 US stocks and 5 Portuguese PSI-20 stocks (CTT, Galp, Pharol, REN, EDP). The interface is available in European Portuguese and English.
+A visually striking terminal (TUI) dashboard showing live prices for a configurable watchlist of cryptocurrencies and stocks, built with Python + Textual. Built-in defaults are 4 cryptocurrencies, 10 US stocks and 5 Portuguese PSI-20 stocks (CTT, Galp, Pharol, REN, EDP). The interface is available in European Portuguese and English.
 
 ## Features
 
-- **Configurable watchlist:** edit a TOML file to choose assets, order, display tickers and names; missing file uses built-in defaults (Bitcoin, Ethereum, Solana, Zcash; AMD, ANT, NVDA, TSLA, META, SPCX, AAPL, IBM, GOOGL; CTT, Galp, Pharol, REN, EDP)
+- **Configurable watchlist:** edit a TOML file to choose assets, order, display tickers and names; missing file uses built-in defaults (Bitcoin, Ethereum, Solana, Zcash; AMD, ANT, NVDA, TSLA, META, SPCX, AAPL, IBM, GOOGL, SNDK; CTT, Galp, Pharol, REN, EDP)
 - **PSI-20 section:** the five Lisbon-listed stocks (CTT, Galp, Pharol, REN, EDP) appear in their own PSI-20 section below the US stocks, with 8-bit pixel-art logos and Yahoo Finance symbols `CTT.LS`, `GALP.LS`, `PHR.LS`, `RENE.LS`, `EDP.LS`; prices for `.LS` symbols are shown in euros (`€`) in tables, cards, detail view and alerts
 - **Cryptocurrencies:** via CoinGecko, free, no API key required; an optional free CoinGecko Demo API key is read from `COINGECKO_API_KEY`
 - **Stocks:** via Yahoo Finance, free, no API key
@@ -91,7 +91,7 @@ Logs are written to `~/.local/state/dashboard-crypto-stocks/dashboard.log` (or `
 
 ## Watchlist configuration
 
-The watchlist lives at `$XDG_CONFIG_HOME/dashboard-crypto-stocks/watchlist.toml` (default `~/.config/dashboard-crypto-stocks/watchlist.toml`). The file is never created automatically: if it is missing, the built-in 4 crypto + 9 US stocks + 5 PSI-20 stocks list is used. Press `w` to reload after editing; an invalid file keeps the previous watchlist and shows a notice.
+The watchlist lives at `$XDG_CONFIG_HOME/dashboard-crypto-stocks/watchlist.toml` (default `~/.config/dashboard-crypto-stocks/watchlist.toml`). The file is never created automatically: if it is missing, the built-in 4 crypto + 10 US stocks + 5 PSI-20 stocks list is used. Press `w` to reload after editing; an invalid file keeps the previous watchlist and shows a notice.
 
 ```toml
 [[crypto]]

@@ -41,6 +41,7 @@ def test_missing_file_returns_builtin_defaults_without_creating_it(tmp_path):
         "AAPL",
         "IBM",
         "GOOGL",
+        "SNDK",
     ]
     assert watchlist.crypto[0] == AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin")
     ant = next(spec for spec in watchlist.stocks if spec.key == "ANT")
@@ -165,7 +166,7 @@ cooldown_minutes = 15
     assert watchlist.source == "defaults"
     assert watchlist.error
     assert len(watchlist.crypto) == 4
-    assert len(watchlist.stocks) == 9
+    assert len(watchlist.stocks) == 10
     assert len(watchlist.psi20) == 5
 
 
@@ -177,7 +178,7 @@ def test_invalid_toml_returns_defaults_with_readable_error(tmp_path, caplog):
     assert len(errors) == 1
     assert watchlist.source == "defaults"
     assert watchlist.error and "não foi possível ler a lista" in watchlist.error
-    assert len(watchlist.all_specs()) == 18
+    assert len(watchlist.all_specs()) == 19
 
 
 def test_unreadable_utf8_file_returns_defaults_with_error(tmp_path):
@@ -387,11 +388,11 @@ def test_invalid_alert_asset_thresholds_fail(tmp_path):
 def test_defaults_match_expected_metadata():
     watchlist = default_watchlist()
     assert len(watchlist.crypto) == 4
-    assert len(watchlist.stocks) == 9
+    assert len(watchlist.stocks) == 10
     assert len(watchlist.psi20) == 5
     assert watchlist.source == "defaults"
     assert [spec.kind for spec in watchlist.crypto] == ["crypto"] * 4
-    assert [spec.kind for spec in watchlist.stocks] == ["stock"] * 9
+    assert [spec.kind for spec in watchlist.stocks] == ["stock"] * 10
     assert all(spec.kind == "stock" for spec in watchlist.stocks)
     assert [spec.key for spec in watchlist.psi20] == [
         "CTT.LS",
@@ -408,7 +409,7 @@ def test_defaults_match_expected_metadata():
         ("EDP", "EDP"),
     ]
     assert all(spec.kind == "stock" for spec in watchlist.psi20)
-    assert len(watchlist.all_specs()) == 18
+    assert len(watchlist.all_specs()) == 19
 
 
 def test_psi20_section_parses_as_stock_with_display_ticker(tmp_path):

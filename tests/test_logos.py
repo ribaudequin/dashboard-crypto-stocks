@@ -27,6 +27,15 @@ def test_psi20_logos_are_pixel_art_not_fallback():
         assert any(any(ch in line.plain for ch in "▀▄█") for line in lines)
 
 
+def test_sndk_has_dedicated_logo():
+    """SanDisk uses its own red-and-white pixel-art logo, not the fallback."""
+    lines = logo_lines("sndk")
+    assert len(lines) == LOGO_LINES
+    assert all(len(line.plain) == LOGO_WIDTH for line in lines)
+    assert all("░" not in line.plain for line in lines)
+    assert any(any(ch in line.plain for ch in "▀▄█") for line in lines)
+
+
 def test_logo_key_is_case_insensitive():
     """Upper-case stock symbols resolve to the same logo."""
     assert [l.plain for l in logo_lines("AMD")] == [l.plain for l in logo_lines("amd")]

@@ -31,6 +31,7 @@ YAHOO_STOCK_SYMBOLS = [
     "AAPL",
     "IBM",
     "GOOGL",
+    "SNDK",
 ]
 YAHOO_PSI20_SYMBOLS = [
     "CTT.LS",
@@ -57,6 +58,7 @@ ASSET_TICKERS = {
     "aapl": "AAPL",
     "ibm": "IBM",
     "googl": "GOOGL",
+    "sndk": "SNDK",
     "ctt.ls": "CTT",
     "galp.ls": "GALP",
     "phr.ls": "PHR",
@@ -78,6 +80,7 @@ ASSET_NAMES = {
     "aapl": "Apple",
     "ibm": "IBM",
     "googl": "Alphabet",
+    "sndk": "SanDisk",
     "ctt.ls": "CTT",
     "galp.ls": "Galp",
     "phr.ls": "Pharol",

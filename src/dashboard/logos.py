@@ -33,12 +33,13 @@ ASSET_ACCENTS = {
     "aapl": "#d7dde3",
     "ibm": "#6fa8ff",
     "googl": "#fbbc05",
+    "sndk": "#e4002b",
     # PSI-20 (Lisbon)
     "ctt.ls": "#e30613",
     "galp.ls": "#ff7a00",
-    "phr.ls": "#a78bfa",
-    "rene.ls": "#22c55e",
-    "edp.ls": "#00a3e0",
+    "phr.ls": "#8b9099",
+    "rene.ls": "#b5d327",
+    "edp.ls": "#22d3ee",
 }
 
 # Pixel maps: rows of 10 chars; '.' (or any unmapped char) is transparent.
@@ -219,74 +220,99 @@ _LOGOS: dict[str, dict] = {
             "...GGGG...",
         ],
     },
-    "ctt.ls": {
-        # Red mail envelope with white flap (CTT postal service).
-        "palette": {"R": "#e30613", "W": "#fff7ed"},
+    "sndk": {
+        # Red square with white SanDisk swoosh "S" and small square.
+        "palette": {"R": "#e4002b", "W": "#f8fafc"},
         "rows": [
             "RRRRRRRRRR",
-            "RWWWWWWWWR",
             "RRWWWWWWRR",
-            "RWRWWWWRWR",
-            "RWWWRRWWWR",
-            "RWWWWWWWWR",
-            "RWWWWWWWWR",
-            "RRRRRRRRRR",
+            "RRWWRRRRRR",
+            "RRWWWWWWRR",
+            "RRRRRRWWRR",
+            "RRRRRRWWRR",
+            "RWWRWWWWWR",
+            "RWWRRRRRRR",
+        ],
+    },
+    "ctt.ls": {
+        # Red lowercase "ctt" wordmark (CTT postal service).
+        "palette": {"C": "#e30613", "T": "#e30613"},
+        "rows": [
+            "..........",
+            "....TT.TT.",
+            ".CC.TT.TT.",
+            "C...TT.TT.",
+            "C.........",
+            "C...TT.TT.",
+            ".CC.TT.TT.",
+            "..........",
         ],
     },
     "galp.ls": {
-        # Orange and yellow energy flame.
-        "palette": {"O": "#ff7a00", "Y": "#ffd166"},
+        # Orange energy droplet with a white inner loop.
+        "palette": {"O": "#ff7a00", "W": "#f8fafc"},
         "rows": [
-            "....YY....",
-            "...YYYY...",
-            "..OYYYYO..",
-            ".OOYYYYOO.",
-            ".OOYOOYOO.",
-            ".OOYOOYOO.",
+            "....OO....",
+            "...OOOO...",
             "..OOOOOO..",
+            ".OOWWWWOO.",
+            ".OOWOOWOO.",
+            ".OOWOOWOO.",
+            "..OOWWOO..",
             "...OOOO...",
         ],
     },
     "phr.ls": {
-        # Purple Pharol "P" monogram.
-        "palette": {"P": "#a78bfa"},
+        # Grey Pharol wedges above a "P" monogram.
+        "palette": {"G": "#6b7280", "L": "#9ca3af"},
         "rows": [
-            ".PPPPPPPP.",
-            ".PP....PP.",
-            ".PP....PP.",
-            ".PPPPPPPP.",
-            ".PP.......",
-            ".PP.......",
-            ".PP.......",
-            ".PP.......",
+            "LLL....LLL",
+            ".LL....LL.",
+            "....GG....",
+            ".GGGGGGG..",
+            ".GG....GG.",
+            ".GG....GG.",
+            ".GGGGGGG..",
+            ".GG.......",
         ],
     },
     "rene.ls": {
-        # Green REN lightning bolt.
-        "palette": {"G": "#4ade80"},
+        # White tile with navy "REN" and lime/blue bowtie accent (REN).
+        "palette": {
+            "W": "#f8fafc",
+            "A": "#0b1f6f",
+            "E": "#0b1f6f",
+            "G": "#b5d327",
+            "B": "#6ec6e8",
+        },
         "rows": [
-            ".....GGGG.",
-            "....GGGG..",
-            "...GGGG...",
-            "..GGGGGGG.",
-            ".....GGG..",
-            "....GGG...",
-            "...GGG....",
-            "..GG......",
+            "WWGG..BBWW",
+            "AAAEEEAAAW",
+            "A.AE..A.AW",
+            "AA.EEEA.AW",
+            "A.AE..A.AW",
+            "A.AEEEA.AW",
+            "WWWWWWWWWW",
+            "WWWWWWWWWW",
         ],
     },
     "edp.ls": {
-        # Blue EDP block with white "E" bars.
-        "palette": {"B": "#00a3e0", "W": "#f0f9ff"},
+        # Green/cyan/blue/purple swirl ring (EDP).
+        "palette": {
+            "G": "#38e07b",
+            "B": "#3b82f6",
+            "P": "#8b5cf6",
+            "C": "#22d3ee",
+        },
         "rows": [
-            "BBBBBBBBBB",
-            "BWWWWWWWWB",
-            "BWWBBBBBBB",
-            "BWWWWWWWWB",
-            "BWWBBBBBBB",
-            "BWWBBBBBBB",
-            "BWWWWWWWWB",
-            "BBBBBBBBBB",
+            "...GGGG...",
+            ".GG....BB.",
+            "P..CCCC..B",
+            "P.CC..CC.B",
+            "P.CC..CC.B",
+            "P..CCCC..B",
+            ".PP....BB.",
+            "...CCCC...",
         ],
     },
 }

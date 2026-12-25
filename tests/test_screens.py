@@ -224,7 +224,7 @@ async def test_headless_rapid_toggles_and_resize_keep_final_layout():
 
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        assert len(screen._cards) == 18
+        assert len(screen._cards) == 19
 
         await asyncio.gather(
             screen.action_toggle_layout(),
@@ -232,7 +232,7 @@ async def test_headless_rapid_toggles_and_resize_keep_final_layout():
             pilot.resize_terminal(96, 30),
         )
         await pilot.pause()
-        assert len(screen._cards) == 18
+        assert len(screen._cards) == 19
 
         await screen.action_toggle_layout()
         await pilot.resize_terminal(80, 24)
@@ -241,7 +241,7 @@ async def test_headless_rapid_toggles_and_resize_keep_final_layout():
         await pilot.pause()
 
         assert screen._layout == "professional"
-        assert len(screen._cards) == 18
+        assert len(screen._cards) == 19
         assert not screen._rebuild_lock.locked()
 
 
@@ -361,7 +361,7 @@ name = "AMD Custom"
 
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        assert len(screen._cards) == 18
+        assert len(screen._cards) == 19
 
         await screen.action_reload_watchlist()
         await pilot.pause()
@@ -406,7 +406,7 @@ name = "AMD Custom"
         assert invalid_screen._watchlist_error_shown is True
         assert len(notices) == 1
         assert "Lista:" in notices[0][0]
-        assert len(invalid_screen._cards) == 18
+        assert len(invalid_screen._cards) == 19
 
 
 @pytest.mark.asyncio
@@ -567,7 +567,7 @@ async def test_alert_highlight_in_all_layouts_and_widths():
             for width in (80, 104, 117, 136, 160):
                 await pilot.resize_terminal(width, 30)
                 await pilot.pause()
-                assert len(screen._cards) == 18
+                assert len(screen._cards) == 19
                 assert screen._cards["bitcoin"].has_class("alert")
                 assert not screen._cards["ethereum"].has_class("alert")
             await screen.action_toggle_layout()
