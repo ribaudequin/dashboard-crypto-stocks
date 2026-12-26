@@ -19,6 +19,7 @@ from dashboard.watchlist import (
     Watchlist,
     WatchlistError,
     add_asset,
+    build_editor_preview,
     default_watchlist,
     edit_asset,
     load_status,
@@ -848,6 +849,297 @@ async def test_headless_remove_cancel_button_keeps_file(tmp_path):
         assert modal.is_active
         assert path.read_text(encoding="utf-8") == original
         assert saved == []
+
+
+def test_editor_preview_uses_defaults_counts_and_alert_rules():
+    watchlist = _custom_watchlist()
+
+    fallback = build_editor_preview(watchlist, "add", "crypto", "cardano", "", "")
+    assert fallback.splitlines() == [
+        "Novo: CRIPTO · CARDANO · CARDANO",
+        "Depois de guardar: 3 cripto · 1 ação · 0 PSI-20",
+    ]
+    explicit = build_editor_preview(
+        watchlist, "add", "crypto", "cardano", "ADA", "Cardano"
+    )
+    assert explicit.splitlines()[0] == "Novo: CRIPTO · ADA · Cardano"
+
+    moved = build_editor_preview(
+        watchlist,
+        "edit",
+        "psi20",
+        "galp.ls",
+        "",
+        "",
+        selected_key="AMD",
+    )
+    assert moved.splitlines() == [
+        "Editar: PSI-20 · GALP · Galp",
+        "Depois de guardar: 2 cripto · 0 ações · 1 PSI-20",
+    ]
+
+    removed = build_editor_preview(
+        watchlist,
+        "remove",
+        "crypto",
+        "bitcoin",
+        "",
+        "",
+        selected_key="bitcoin",
+    )
+    assert removed.splitlines() == [
+        "Remover: CRIPTO · BTC · Bitcoin",
+        "Depois de guardar: 1 cripto · 1 ação · 0 PSI-20 · 1 regra de alerta",
+    ]
+    no_rules = build_editor_preview(
+        watchlist,
+        "remove",
+        "crypto",
+        "solana",
+        "",
+        "",
+        selected_key="solana",
+    )
+    assert no_rules.splitlines()[1].endswith(" · 0 regras de alerta")
+    many_rules = replace(
+        watchlist,
+        alerts=replace(
+            watchlist.alerts,
+            asset_rules=watchlist.alerts.asset_rules
+            + (AssetAlertRule("bitcoin", price_above=120000.0),),
+        ),
+    )
+    two_rules = build_editor_preview(
+        many_rules,
+        "remove",
+        "crypto",
+        "bitcoin",
+        "",
+        "",
+        selected_key="bitcoin",
+    )
+    assert two_rules.splitlines()[1].endswith(" · 2 regras de alerta")
+
+    assert build_editor_preview(watchlist, "add", "crypto", "bitcoin") == ""
+    assert (
+        build_editor_preview(
+            watchlist, "edit", "crypto", "bitcoin", "", "", selected_key="missing"
+        )
+        == ""
+    )
+    single = Watchlist(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),),
+        stocks=(),
+        psi20=(),
+        source="file",
+    )
+    assert (
+        build_editor_preview(
+            single, "remove", "crypto", "bitcoin", "", "", selected_key="bitcoin"
+        )
+        == ""
+    )
+    invalid = replace(watchlist, error="invalid")
+    assert build_editor_preview(invalid, "add", "crypto", "cardano") == ""
+
+    i18n.set_language(i18n.LANGUAGE_EN)
+    try:
+        english_add = build_editor_preview(
+            watchlist, "add", "crypto", "cardano", "ADA", "Cardano"
+        )
+        assert english_add.splitlines() == [
+            "New: CRYPTO · ADA · Cardano",
+            "After saving: 3 crypto · 1 stock · 0 PSI-20",
+        ]
+        english_edit = build_editor_preview(
+            watchlist,
+            "edit",
+            "stock",
+            "galp.ls",
+            "",
+            "",
+            selected_key="AMD",
+        )
+        assert english_edit.splitlines() == [
+            "Edit: STOCKS · GALP · Galp",
+            "After saving: 2 crypto · 1 stock · 0 PSI-20",
+        ]
+        english_remove = build_editor_preview(
+            watchlist,
+            "remove",
+            "crypto",
+            "bitcoin",
+            "",
+            "",
+            selected_key="bitcoin",
+        )
+        assert english_remove.splitlines() == [
+            "Remove: CRYPTO · BTC · Bitcoin",
+            "After saving: 1 crypto · 1 stock · 0 PSI-20 · 1 alert rule",
+        ]
+    finally:
+        i18n.set_language(i18n.LANGUAGE_PT_PT)
+
+
+@pytest.mark.asyncio
+async def test_headless_editor_preview_updates_hides_and_never_writes(tmp_path):
+    path = tmp_path / "watchlist.toml"
+    save_watchlist(_custom_watchlist(), path)
+    original = path.read_text(encoding="utf-8")
+    saved = []
+
+    async def on_saved(watchlist, backup):
+        saved.append((watchlist, backup))
+
+    modal = WatchlistEditorScreen(
+        load_watchlist(path), on_saved, path=path, action="add"
+    )
+    app = _EditorApp(modal)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        preview = modal.query_one("#editor-preview", Static)
+        assert preview.display is False
+        modal.query_one("#editor-key", Input).value = "cardano"
+        await pilot.pause()
+        assert preview.display is True
+        assert _plain(preview) == (
+            "Novo: CRIPTO · CARDANO · CARDANO\n"
+            "Depois de guardar: 3 cripto · 1 ação · 0 PSI-20"
+        )
+        modal.query_one("#editor-ticker", Input).value = "ADA"
+        modal.query_one("#editor-name", Input).value = "Cardano"
+        await pilot.pause()
+        assert "Novo: CRIPTO · ADA · Cardano" in _plain(preview)
+        container = modal.query_one("#editor-container")
+        assert container.size.width <= 80
+        assert container.size.height <= 22
+        assert preview.size.height <= 2
+        assert preview.size.width <= 70
+        assert all(
+            len(line) <= preview.size.width
+            for line in _plain(preview).splitlines()
+        )
+        assert path.read_text(encoding="utf-8") == original
+
+        modal.query_one("#editor-existing", Select).value = "AMD"
+        await pilot.pause()
+        assert "Editar: AÇÕES · AMD · AMD" in _plain(preview)
+        modal.query_one("#editor-kind", Select).value = "psi20"
+        await pilot.pause()
+        assert "Editar: PSI-20 · AMD · AMD" in _plain(preview)
+        assert "2 cripto · 0 ações · 1 PSI-20" in _plain(preview)
+        assert path.read_text(encoding="utf-8") == original
+
+        modal.query_one("#editor-key", Input).value = "bitcoin"
+        await pilot.pause()
+        assert preview.display is False
+        assert path.read_text(encoding="utf-8") == original
+        assert saved == []
+
+    modal = WatchlistEditorScreen(
+        load_watchlist(path), on_saved, path=path, action="remove", selected_key="bitcoin"
+    )
+    app = _EditorApp(modal)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        preview = modal.query_one("#editor-preview", Static)
+        assert preview.display is True
+        assert "Remover: CRIPTO · BTC · Bitcoin" in _plain(preview)
+        assert (
+            "Depois de guardar: 1 cripto · 1 ação · 0 PSI-20 · 1 regra de alerta"
+            in _plain(preview)
+        )
+        assert preview.size.height <= 2
+        modal.request_remove()
+        await pilot.pause()
+        assert preview.display is True
+        assert path.read_text(encoding="utf-8") == original
+        assert saved == []
+
+    bad_path = tmp_path / "invalid.toml"
+    bad_path.write_text("[[crypto]]\nid = \n", encoding="utf-8")
+    bad_modal = WatchlistEditorScreen(
+        load_watchlist(bad_path), on_saved, path=bad_path, action="edit"
+    )
+    app = _EditorApp(bad_modal)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        preview = bad_modal.query_one("#editor-preview", Static)
+        assert preview.display is False
+        assert _plain(preview) == ""
+        assert bad_path.read_text(encoding="utf-8") == "[[crypto]]\nid = \n"
+        assert saved == []
+
+    reload_modal = WatchlistEditorScreen(
+        load_watchlist(path), on_saved, path=path, action="edit", selected_key="bitcoin"
+    )
+    app = _EditorApp(reload_modal)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        preview = reload_modal.query_one("#editor-preview", Static)
+        assert preview.display is True
+        path.write_text("[[crypto]]\nid = \n", encoding="utf-8")
+        await pilot.press("f5")
+        await pilot.pause()
+        assert preview.display is False
+        assert _plain(preview) == ""
+        path.write_text(original, encoding="utf-8")
+        await pilot.press("f5")
+        await pilot.pause()
+        assert preview.display is True
+        assert "Editar: CRIPTO · BTC · Bitcoin" in _plain(preview)
+        assert path.read_text(encoding="utf-8") == original
+        assert saved == []
+
+
+@pytest.mark.asyncio
+async def test_editor_preview_fits_80_cols_with_max_length_fields(tmp_path):
+    long_name = "Empresa Portuguesa Muito Longa"
+    assert len(long_name) == 30
+    watchlist = Watchlist(
+        crypto=(
+            AssetSpec("abcdefghij", "crypto", "ABCDEFGHIJ", long_name),
+            AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),
+        ),
+        stocks=(AssetSpec("AMD", "stock", "AMD", "AMD"),),
+        alerts=AlertRules(
+            asset_rules=tuple(
+                AssetAlertRule("abcdefghij", price_above=100000.0 + index)
+                for index in range(12)
+            )
+        ),
+        source="file",
+    )
+    preview_text = build_editor_preview(
+        watchlist, "remove", "crypto", "abcdefghij", "", "", selected_key="abcdefghij"
+    )
+    assert preview_text.splitlines() == [
+        "Remover: CRIPTO · ABCDEFGHIJ · Empresa Portuguesa Muito Longa",
+        "Depois de guardar: 1 cripto · 1 ação · 0 PSI-20 · 12 regras de alerta",
+    ]
+    assert all(len(line) <= 70 for line in preview_text.splitlines())
+
+    modal = WatchlistEditorScreen(
+        watchlist,
+        lambda w, b: None,
+        path=tmp_path / "watchlist.toml",
+        action="remove",
+        selected_key="abcdefghij",
+    )
+    app = _EditorApp(modal)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        preview = modal.query_one("#editor-preview", Static)
+        assert preview.display is True
+        assert preview.size.width <= 70
+        assert preview.size.height <= 2
+        assert all(
+            len(line) <= preview.size.width
+            for line in _plain(preview).splitlines()
+        )
+        assert "12 regras de alerta" in _plain(preview)
+        assert modal.query_one("#editor-container").size.height <= 22
+        assert not (tmp_path / "watchlist.toml").exists()
 
 
 def test_editor_shortcut_and_binding_registry():

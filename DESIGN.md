@@ -87,7 +87,9 @@ Minimum supported terminal: 80×24. All three layouts must fit 80–160 columns.
 The full-screen detail view (`Screen.detail-open`) hides the top bar, summary
 bar, filter input, board, status bar and footer, and shows `#asset-detail`
 (back bar + body). The watchlist editor is a centered modal: width 76,
-max-width 100%, max-height 22, round cyan border, padding `1 2`.
+max-width 100%, max-height 22, round cyan border, padding `1 2`. Its read-only
+`#editor-preview` line uses muted text, `height: auto`, `max-height: 2`, and
+is hidden in read-only mode or when the preview has no valid input.
 
 ### Professional table (default layout)
 

@@ -301,6 +301,13 @@ WatchlistEditorScreen {
     background: #102a3a;
 }
 
+#editor-preview {
+    display: none;
+    height: auto;
+    max-height: 2;
+    color: #94a3b8;
+}
+
 #editor-error {
     height: auto;
     max-height: 2;

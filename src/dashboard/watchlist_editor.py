@@ -19,6 +19,7 @@ from dashboard.watchlist import (
     Watchlist,
     WatchlistError,
     add_asset,
+    build_editor_preview,
     default_watchlist_path,
     edit_asset,
     load_status,
@@ -109,6 +110,7 @@ class WatchlistEditorScreen(ModalScreen[None]):
                     placeholder=t("wl_editor_name_placeholder"),
                     id="editor-name",
                 )
+            yield Static("", id="editor-preview")
             yield Static("", id="editor-error")
             with Vertical(id="editor-confirm"):
                 yield Static("", id="editor-confirm-text")
@@ -134,6 +136,7 @@ class WatchlistEditorScreen(ModalScreen[None]):
         self._key = self.query_one("#editor-key", Input)
         self._ticker = self.query_one("#editor-ticker", Input)
         self._name = self.query_one("#editor-name", Input)
+        self._preview = self.query_one("#editor-preview", Static)
         self._error = self.query_one("#editor-error", Static)
         self._banner = self.query_one("#editor-banner", Static)
         self._confirm = self.query_one("#editor-confirm", Vertical)
@@ -183,6 +186,7 @@ class WatchlistEditorScreen(ModalScreen[None]):
             self._banner.update(Text(""))
             self._banner.display = False
             self._sync_kind()
+        self._update_preview()
 
     def _load_asset(self, key: str) -> None:
         lowered = key.lower()
@@ -204,6 +208,7 @@ class WatchlistEditorScreen(ModalScreen[None]):
                         self._loading = False
                     self._sync_kind()
                     self._set_error("")
+                    self._update_preview()
                     return
 
     def _reset_new(self) -> None:
@@ -217,9 +222,34 @@ class WatchlistEditorScreen(ModalScreen[None]):
             self._loading = False
         self._sync_kind()
         self._set_error("")
+        self._update_preview()
 
     def _sync_kind(self) -> None:
         self._ticker.disabled = self._read_only or self._kind.value != "crypto"
+
+    def _update_preview(self) -> None:
+        if self._read_only or load_status(self._watchlist) is LoadStatus.INVALID:
+            self._preview.update(Text(""))
+            self._preview.display = False
+            return
+        existing_key = self._existing_key()
+        if self._action == "remove":
+            action = "remove"
+        elif existing_key is None:
+            action = "add"
+        else:
+            action = "edit"
+        text = build_editor_preview(
+            self._watchlist,
+            action,
+            str(self._kind.value or "crypto"),
+            self._key.value,
+            self._ticker.value,
+            self._name.value,
+            selected_key=existing_key,
+        )
+        self._preview.update(Text(text) if text else Text(""))
+        self._preview.display = bool(text)
 
     def _set_error(self, message: str) -> None:
         self._error.update(Text(message, style=EDITOR_COLOR_ERROR) if message else Text(""))
@@ -274,6 +304,13 @@ class WatchlistEditorScreen(ModalScreen[None]):
         elif event.select.id == "editor-kind":
             self._sync_kind()
             self._set_error("")
+            self._update_preview()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if self._loading:
+            return
+        if event.input.id in ("editor-key", "editor-ticker", "editor-name"):
+            self._update_preview()
 
     def _existing_key(self) -> str | None:
         value = self._existing.value

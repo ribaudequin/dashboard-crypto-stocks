@@ -712,6 +712,34 @@ _CATALOG: dict[str, tuple[str, str]] = {
         "selecione um ativo existente",
         "select an existing asset",
     ),
+    "wl_preview_group_crypto": ("CRIPTO", "CRYPTO"),
+    "wl_preview_group_stock": ("AÇÕES", "STOCKS"),
+    "wl_preview_group_psi20": ("PSI-20", "PSI-20"),
+    "wl_preview_new": (
+        "Novo: {group} · {ticker} · {name}",
+        "New: {group} · {ticker} · {name}",
+    ),
+    "wl_preview_edit": (
+        "Editar: {group} · {ticker} · {name}",
+        "Edit: {group} · {ticker} · {name}",
+    ),
+    "wl_preview_remove": (
+        "Remover: {group} · {ticker} · {name}",
+        "Remove: {group} · {ticker} · {name}",
+    ),
+    "wl_preview_counts": (
+        "Depois de guardar: {crypto} · {stocks} · {psi20}",
+        "After saving: {crypto} · {stocks} · {psi20}",
+    ),
+    "wl_preview_count_crypto": ("{count} cripto", "{count} crypto"),
+    "wl_preview_count_stock_one": ("1 ação", "1 stock"),
+    "wl_preview_count_stock": ("{count} ações", "{count} stocks"),
+    "wl_preview_count_psi20": ("{count} PSI-20", "{count} PSI-20"),
+    "wl_preview_remove_rule_one": ("1 regra de alerta", "1 alert rule"),
+    "wl_preview_remove_rules": (
+        "{count} regras de alerta",
+        "{count} alert rules",
+    ),
     "wl_editor_saved": (
         "Watchlist guardada em {path}; cópia anterior em {backup}. Comentários não são mantidos.",
         "Watchlist saved to {path}; previous copy at {backup}. Comments are not kept.",

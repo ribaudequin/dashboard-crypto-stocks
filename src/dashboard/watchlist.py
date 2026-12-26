@@ -697,6 +697,98 @@ def remove_asset(watchlist: Watchlist, key: str) -> Watchlist:
     return _with_sections(watchlist, sections, alerts)
 
 
+_PREVIEW_GROUP_KEYS = {
+    "crypto": "wl_preview_group_crypto",
+    "stock": "wl_preview_group_stock",
+    "psi20": "wl_preview_group_psi20",
+}
+_SECTION_KINDS = {"crypto": "crypto", "stocks": "stock", "psi20": "psi20"}
+
+
+def _preview_group(kind: str) -> str:
+    return t(_PREVIEW_GROUP_KEYS[kind])
+
+
+def _preview_counts(watchlist: Watchlist) -> str:
+    crypto = t("wl_preview_count_crypto", count=len(watchlist.crypto))
+    stocks = (
+        t("wl_preview_count_stock_one")
+        if len(watchlist.stocks) == 1
+        else t("wl_preview_count_stock", count=len(watchlist.stocks))
+    )
+    psi20 = t("wl_preview_count_psi20", count=len(watchlist.psi20))
+    return t("wl_preview_counts", crypto=crypto, stocks=stocks, psi20=psi20)
+
+
+def _preview_rule_note(count: int) -> str:
+    if count == 1:
+        return t("wl_preview_remove_rule_one")
+    return t("wl_preview_remove_rules", count=count)
+
+
+def build_editor_preview(
+    watchlist: Watchlist,
+    action: str,
+    kind: str,
+    key: Any,
+    ticker: Any = "",
+    name: Any = "",
+    *,
+    selected_key: Optional[str] = None,
+) -> str:
+    """Build the read-only editor preview without modifying the watchlist.
+
+    Uses the same defaults and validation as add/edit/remove. Returns an
+    empty string when the fields cannot produce a valid candidate or when
+    the watchlist is invalid (read-only editor).
+    """
+    if load_status(watchlist) is LoadStatus.INVALID:
+        return ""
+    if action == "remove":
+        target_key = selected_key if selected_key is not None else key
+        try:
+            section, _, spec = _find_section(watchlist, str(target_key))
+            candidate = remove_asset(watchlist, spec.key)
+        except WatchlistError:
+            return ""
+        dropped = sum(
+            1
+            for rule in watchlist.alerts.asset_rules
+            if rule.asset.lower() == spec.key.lower()
+        )
+        first = t(
+            "wl_preview_remove",
+            group=_preview_group(_SECTION_KINDS[section]),
+            ticker=spec.ticker,
+            name=spec.name,
+        )
+        second = f"{_preview_counts(candidate)} · {_preview_rule_note(dropped)}"
+        return f"{first}\n{second}"
+    if action not in ("add", "edit"):
+        return ""
+    if action == "edit" and selected_key is None:
+        return ""
+    try:
+        spec = _editor_spec(kind, key, ticker, name)
+        if action == "add":
+            candidate = add_asset(watchlist, kind, key, ticker, name)
+            label_key = "wl_preview_new"
+        else:
+            candidate = edit_asset(
+                watchlist, selected_key, kind, key, ticker, name
+            )
+            label_key = "wl_preview_edit"
+    except WatchlistError:
+        return ""
+    first = t(
+        label_key,
+        group=_preview_group(kind),
+        ticker=spec.ticker,
+        name=spec.name,
+    )
+    return f"{first}\n{_preview_counts(candidate)}"
+
+
 def load_watchlist(path: Optional[Path] = None) -> Watchlist:
     """Load a TOML watchlist, falling back to defaults and reporting errors.
 
