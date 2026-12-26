@@ -30,6 +30,7 @@ from dashboard.snapshot import (
     STATUS_UNAVAILABLE,
     quote_status_key,
 )
+
 from dashboard.watchlist import AssetSpec, MAX_NAME_LENGTH, MAX_TICKER_LENGTH, currency_symbol
 
 # Sparkline characters from lowest to highest
@@ -682,6 +683,69 @@ def _summary_value_segment(
             style=f"bold {change_color(percent)}",
         ),
     ]
+
+
+@dataclass(frozen=True)
+class QuoteHealth:
+    """Counts of quote freshness states for the status bar."""
+
+    live: int
+    cached: int
+    failed: int
+
+    @property
+    def total(self) -> int:
+        return self.live + self.cached + self.failed
+
+
+def summarize_quote_health(quotes) -> QuoteHealth:
+    """Count live, cached and failed (stale + offline) quotes."""
+    values = quotes.values() if isinstance(quotes, dict) else (quotes or ())
+    live = cached = failed = 0
+    for quote in values:
+        if quote is None:
+            continue
+        status = quote_status_key(quote)
+        if status == STATUS_LIVE:
+            live += 1
+        elif status == STATUS_CACHED:
+            cached += 1
+        elif status in (STATUS_STALE, STATUS_OFFLINE):
+            failed += 1
+    return QuoteHealth(live=live, cached=cached, failed=failed)
+
+
+def build_quote_health_text(health: QuoteHealth) -> Optional[Text]:
+    """Build the status-bar health segment, or None when there are no quotes."""
+    if health.total == 0:
+        return None
+    parts: list[Text] = []
+    if health.live:
+        parts.append(
+            Text(t("status_health_live", count=health.live), style=COLOR_UP)
+        )
+    if health.cached:
+        parts.append(
+            Text(
+                t("status_health_cached", count=health.cached),
+                style=COLOR_FLAT,
+            )
+        )
+    if health.failed:
+        key = (
+            "status_health_failed_one"
+            if health.failed == 1
+            else "status_health_failed"
+        )
+        parts.append(
+            Text(t(key, count=health.failed), style=f"bold {COLOR_DOWN}")
+        )
+    line = Text(t("status_health_prefix"), style=COLOR_MUTED)
+    for index, part in enumerate(parts):
+        if index:
+            line.append(" · ", style=COLOR_MUTED)
+        line.append_text(part)
+    return line
 
 
 def build_summary_bar(summary: MarketSummary, width: int) -> Text:

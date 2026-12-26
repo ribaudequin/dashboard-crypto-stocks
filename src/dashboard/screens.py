@@ -42,12 +42,14 @@ from dashboard.watchlist_editor import WatchlistEditorScreen
 from dashboard.widgets import (
     AssetCard,
     AssetRow,
+    build_quote_health_text,
     build_summary_bar,
     build_table_header,
     countdown_seconds,
     pro_column_widths,
     pro_columns_for_width,
     summarize_market,
+    summarize_quote_health,
 )
 
 
@@ -738,30 +740,52 @@ class DashboardScreen(Screen):
     def _update_status(self) -> None:
         if self._status is None:
             return
-        status = Text()
+        base = Text()
         if self._service.is_cycle_in_progress():
-            status.append(t("status_refreshing"), style=COLOR_WARN)
+            base.append(t("status_refreshing"), style=COLOR_WARN)
         else:
             last = self._service.last_cycle_end()
             if last is None:
-                status.append(t("status_idle"), style=COLOR_MUTED)
+                base.append(t("status_idle"), style=COLOR_MUTED)
             else:
                 elapsed = time.monotonic() - last
                 remaining = countdown_seconds(elapsed, self._next_refresh_delay)
-                status.append(t("status_next_refresh"), style=COLOR_MUTED)
-                status.append(f"{remaining}s", style=f"bold {COLOR_TEXT}")
-                status.append(t("status_last_update"), style=COLOR_MUTED)
-                status.append(
+                base.append(t("status_next_refresh"), style=COLOR_MUTED)
+                base.append(f"{remaining}s", style=f"bold {COLOR_TEXT}")
+                base.append(t("status_last_update"), style=COLOR_MUTED)
+                base.append(
                     f"{elapsed:.0f}s" + t("status_ago_suffix"),
                     style=f"bold {COLOR_TEXT}",
                 )
-        if self._sort != SORT_WATCHLIST:
-            sort_label = t(SORT_LABEL_KEYS[self._sort])
-            status.append(
-                "   ·   " + t("status_sort", sort=sort_label), style=COLOR_MUTED
-            )
-        if self._filter:
-            status.append("   ·   " + t("status_filter", query=self._filter), style=COLOR_WARN)
+        quotes_getter = getattr(self._service, "all_quotes", None)
+        quotes = (quotes_getter() or {}) if callable(quotes_getter) else {}
+        health = build_quote_health_text(summarize_quote_health(quotes))
+
+        def compose(include_health: bool) -> Text:
+            text = Text()
+            text.append_text(base)
+            if include_health and health is not None:
+                text.append("   ·   ", style=COLOR_MUTED)
+                text.append_text(health)
+            if self._sort != SORT_WATCHLIST:
+                sort_label = t(SORT_LABEL_KEYS[self._sort])
+                text.append(
+                    "   ·   " + t("status_sort", sort=sort_label),
+                    style=COLOR_MUTED,
+                )
+            if self._filter:
+                text.append(
+                    "   ·   " + t("status_filter", query=self._filter),
+                    style=COLOR_WARN,
+                )
+            return text
+
+        status = compose(False)
+        if health is not None:
+            full = compose(True)
+            available = int(self.size.width or 80) - 2
+            if full.cell_len <= available:
+                status = full
         self._status.update(status)
 
     def _watchlist_file_path(self) -> Path:

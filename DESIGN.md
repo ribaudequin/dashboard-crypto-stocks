@@ -57,7 +57,14 @@ Used for borders, tickers, card beams and asset names.
 - Colour is never the only cue. Status uses a dot plus a tag (`●`, `◐`, `○`;
   `direto`/`live`, `antigo`/`stale`, `cache`/`cached`, `offline`). RSI extremes
   add a `!` marker. Summary counts use `▲`, `▼`, `■` plus words.
-- Use the existing tokens and constants; do not add raw hex values in code or
+- Status bar layout: refresh/idle text and countdown first, then the data
+health segment (`dados: 16 direto · 1 cache · 1 falha` / `data: 16 live ·
+1 cached · 1 failed`) when quotes exist, then sort and filter. Live count is
+green, cached amber, failed (stale + offline) red. On narrow terminals the
+health segment is dropped first when the line would not fit; sort and filter
+stay visible.
+
+Use the existing tokens and constants; do not add raw hex values in code or
   CSS. `widgets.COLOR_*`, `screens.COLOR_*`, `detail.COLOR_GRID` and
   `watchlist_editor.EDITOR_COLOR_*` are the Python sources of truth.
 - Labels and UI text come from `i18n.py` in PT-PT and English. Keep room for
