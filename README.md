@@ -19,6 +19,7 @@ A visually striking terminal (TUI) dashboard showing live prices for a configura
 - **Full-screen asset detail view:** select an asset with Up/Down or j/k and press Enter, or click it once with the mouse, to replace the dashboard with a full-screen view: pixel logo, header with price/24h/signal/status and an explicit period line (`Período 60 barras` / `Period 60 bars`, or `80/240 barras` when fewer bars are stored), a large Braille line/area chart from stored canonical closes (60, 120 or 240 bars, cycled with `t`) with price labels, baseline and time labels, and a full report with signal reasons, RSI (value coloured by zone plus the zone name), EMA/MACD/Bollinger/ATR, source-aware volume and range, session data, data quality and a "not financial advice" note; Esc or a click on the back bar returns to the dashboard
 - **Offline signal backtest CLI:** measures the composite signal on stored canonical bars with hit rate/Wilson 95% CI, forward returns, max adverse excursion, 70/30 threshold sweep and text/CSV/JSON output; no network by default
 - **Alerts:** evaluated once per refresh cycle (price thresholds, 24h % change, RSI high/low, signal change, EMA 9/21 cross) with edge-triggering and per-rule cooldown persisted in SQLite; alerted rows/cards are highlighted and one summary desktop notification is sent via `notify-send` when available. A fresh alert uses the strong highlight for the alert cycle, then a softer highlight for the next two cycles (3 cycles in total, about 3 minutes at the 60 s cycle), then clears; this fade state is kept in memory only and resets on restart
+- **Alert history view:** press `h` to open a read-only full-screen list of the last 50 stored alerts, newest first, with local time (`HH:MM:SS`, or `DD/MM HH:MM` for older days), the watchlist ticker/name (removed assets fall back to the uppercased key) and the stored message text; messages stay in the language they were stored in. Scroll with Up/Down or j/k; `Esc`, `h` or the back bar closes it. When persistence is disabled it shows a localized unavailable note instead of crashing; the view never writes to the database or fires alerts
 - **Auto-refresh:** waits a random 0–30 s before the first fetch (avoids synchronized starts when two instances share a connection), then refreshes about every 60 s with ±5 s per-cycle jitter, respecting free API rate limits (sequential, batched calls)
 - **Cached startup quotes:** the last valid quote per asset is saved in SQLite and shown at startup marked `cache`/`cached`, then replaced by the first live fetch; cached rows older than 7 days are deleted on load, and rows for assets removed from the watchlist are deleted on reload
 - **Market sessions:** stock calls pause outside Lisbon (`.LS`) and US regular weekday sessions, on market holidays and after early closes (US early closes apply only on weekdays that are not already full holidays; PSI-20 also pauses on Portuguese national holidays beyond the Euronext calendar as a deliberate choice); section titles show live state (`ABERTO · fecha às 16:30`, `FECHADO · abre às 08:00`, `FECHADO · feriado: Natal`, `ABERTO · fecha às 13:05 (fecho antecipado)`) and update on the 1 s tick when a market opens or closes, while crypto keeps refreshing
@@ -62,14 +63,15 @@ python -m dashboard
 
 | Key | Action |
 |-----|--------|
-| `Up` / `k`, `Down` / `j` | Move the selected asset through the visible rows/cards (watchlist order by default, or the active filter/sort) in any layout, or switch asset while the detail view is open |
+| `Up` / `k`, `Down` / `j` | Move the selected asset through the visible rows/cards (watchlist order by default, or the active filter/sort) in any layout, switch asset while the detail view is open, or scroll the alert history view |
 | `Enter` | Open or close the full-screen asset detail view |
-| `Esc` | Close the detail view, or clear the active table/card filter |
+| `h` | Open or close the read-only alert history view (ignored while the filter input, a modal or the detail view is active) |
+| `Esc` | Close the alert history or detail view, or clear the active table/card filter |
 | `/` | Open the filter input (matches ticker or name, case-insensitive) |
 | `s` | Cycle sort order: watchlist, 24h % change, signal score, ticker |
 | `t` | In the detail view, cycle chart history: 60 / 120 / 240 stored bars |
 | Mouse click on an asset | Select it and open the full-screen detail view in one click |
-| Mouse click on the back bar (`← Voltar` / `← Back`) | Close the detail view |
+| Mouse click on the back bar (`← Voltar` / `← Back`) | Close the detail view or alert history view |
 | `r` | Manual refresh |
 | `c` | Cycle layout (professional table / compact / icon cards) |
 | `w` | Reload watchlist from TOML |
@@ -171,6 +173,7 @@ Alerts run inside the service after each successful refresh cycle (never from th
 - Market alerts are opt-in with `market_open`, `market_close` and `early_close` (all default `false`). They cover each market present in the watchlist (`us` for `[[stock]]` and non-`.LS` symbols, `lisbon` for `[[psi20]]` / `.LS`), use exchange-local dates with DST, holidays and early closes, and fire only when the previous observed state is from the same exchange-local date. Opening after a weekend or holiday, or starting the app after days closed, does not fire a false open or close. Early-close days fire `early_close` once instead of `market_close` when enabled; if only `market_close` is enabled, it fires once at the early close.
 - Market alert state is stored in the SQLite `meta` table under `market_alert:<market>` (JSON with date, open flag, reason, event attempts and sent flag) and kept in memory if the database is unavailable. State dated more than 7 days ago is pruned. Each transition sends its own notification (title `Market: 1 alert(s)` / `Mercado: 1 alerta(s)`), separate from asset alerts and their cooldown. A failed notification is retried once on the next cycle of the same date, then marked failed. No market alert fires for time while the app was closed.
 - In the UI, alerted rows/cards get an amber highlight, cleared on the next cycle without alerts, and a toast is shown once per alerting cycle.
+- Press `h` on the dashboard (not while the filter input, a modal or the detail view is active) to open the full-screen alert history: newest first, up to 50 rows from the existing SQLite `alerts` table, local time (`HH:MM:SS` today, `DD/MM HH:MM` older), current watchlist ticker/name (or the uppercased key for removed assets) and the stored message unchanged (messages can mix PT-PT and English if the language changed after they fired). `Esc`, `h` or the back bar closes it; Up/Down or j/k scrolls. An empty table shows `Sem alertas registados` / `No alerts recorded`; when persistence is disabled the view shows a localized unavailable note. Opening the view only reads the database.
 
 ## Asset detail view
 
@@ -254,6 +257,7 @@ dashboard-crypto-stocks/
 │       ├── logos.py        # 8-bit pixel-art logos + brand accent colours
 │       ├── widgets.py      # Reusable widgets (table rows, asset cards, price format, sparklines)
 │       ├── detail.py       # Full-screen asset detail view (pixel chart + report)
+│       ├── alert_history.py # Full-screen read-only alert history view
 │       ├── snapshot.py     # Shared snapshot rows and CSV/JSON export
 │       ├── screens.py      # Main dashboard and detail screen layout
 │       └── styles.css      # Neon theme CSS

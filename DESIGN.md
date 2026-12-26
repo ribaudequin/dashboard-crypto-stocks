@@ -146,6 +146,18 @@ tokens). While a quote is absent (`None`), lines 1 and 2 show a muted `…`
 and the rest of the card stays neutral; an error quote keeps its status tag
 and dashes.
 
+### Alert history view (`alert_history.py`)
+
+Full-screen read-only view under `.history-open`, built like the detail view:
+back bar `← Voltar [Esc]` + hint `h fechar · ↑↓ rolar` (`← Back [Esc]` /
+`h close · ↑↓ scroll`), hidden top/summary/filter/board/status/footer/detail.
+Background `#05070d`, back bar `#0b1220`, accent title in `#22d3ee`, muted
+time and `#e2e8f0` messages; no new colours. Rows are newest first (up to
+`ALERT_HISTORY_LIMIT = 50`), wrapped to the body width (no ellipsis), with
+local time `HH:MM:SS` or `DD/MM HH:MM`, ticker/name in accent, or the
+uppercased key for removed assets. Empty and persistence-disabled states use
+muted text.
+
 ### Detail view (`detail.py`)
 
 - Header: pixel logo, ticker/name/kind, price, 24h change, signal, source,

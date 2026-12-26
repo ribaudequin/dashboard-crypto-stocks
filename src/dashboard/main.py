@@ -84,6 +84,7 @@ class DashboardApp(App):
         Binding("/", "open_filter", "Filter", show=True),
         Binding("s", "cycle_sort", "Sort", show=True),
         Binding("q", "quit", "Quit", show=True),
+        Binding("h", "toggle_alert_history", "History", show=True),
         Binding("enter", "toggle_detail", "Detail", show=True),
         Binding("escape", "close_detail", "Close", show=True),
         Binding("t", "cycle_detail_period", "Period", show=False),
@@ -111,6 +112,7 @@ class DashboardApp(App):
         "quit": "footer_quit",
         "toggle_detail": "footer_detail",
         "close_detail": "footer_close",
+        "toggle_alert_history": "footer_history",
         "cycle_detail_period": "footer_period",
         "select_previous": "footer_prev",
         "select_next": "footer_next",
@@ -312,6 +314,12 @@ class DashboardApp(App):
     def action_close_detail(self) -> None:
         """Close the detail view via Escape."""
         self._run_screen_action("action_close_detail")
+
+    async def action_toggle_alert_history(self) -> None:
+        """Open or close the alert history view via 'h'."""
+        screen = self.screen
+        if screen is not None and hasattr(screen, "action_toggle_alert_history"):
+            await screen.action_toggle_alert_history()
 
     def action_cycle_detail_period(self) -> None:
         """Cycle the detail chart period via 't'."""

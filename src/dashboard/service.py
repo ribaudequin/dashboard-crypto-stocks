@@ -17,6 +17,7 @@ from dashboard.api.yfinance import fetch_stock_quotes
 from dashboard.i18n import error_reason_key, t
 from dashboard.config import (
     ALERT_HIGHLIGHT_CYCLES,
+    ALERT_HISTORY_LIMIT,
     BACKOFF_BASE_SECONDS,
     CIRCUIT_BREAKER_RESET_SECONDS,
     CIRCUIT_BREAKER_THRESHOLD,
@@ -134,6 +135,10 @@ def _load_quotes_sync(store: HistoryStore, keys: Sequence[str]) -> dict[str, Quo
 
 def _delete_latest_quotes_sync(store: HistoryStore, keys: Sequence[str]) -> int:
     return store.delete_latest_quotes(keys)
+
+
+def _recent_alerts_sync(store: HistoryStore, limit: int) -> list[Alert]:
+    return list(reversed(store.recent_alerts(limit=limit)))
 
 
 def _read_seed_due_sync(
@@ -289,6 +294,11 @@ class DashboardService:
     def history_store(self) -> Optional[HistoryStore]:
         """Return the active history store, or None when disabled."""
         return self._history_store
+
+    @property
+    def history_available(self) -> bool:
+        """Whether stored history (including alerts) can be read."""
+        return self._history_store is not None
 
     @property
     def last_cycle_alerts(self) -> list[Alert]:
@@ -1117,6 +1127,15 @@ class DashboardService:
             period=period,
             last_successful_age_seconds=age_seconds,
         )
+
+    async def recent_alerts(self, limit: int = ALERT_HISTORY_LIMIT) -> list[Alert]:
+        """Return stored alerts newest first; [] when persistence is disabled."""
+        if limit <= 0 or self._history_store is None:
+            return []
+        result = await self._run_db(_recent_alerts_sync, int(limit))
+        if result is _NO_STORE:
+            return []
+        return list(result)
 
     def is_cycle_in_progress(self) -> bool:
         """Whether a refresh cycle is currently running."""

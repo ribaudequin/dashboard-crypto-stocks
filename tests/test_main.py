@@ -100,5 +100,20 @@ def test_detail_and_selection_bindings():
         assert binding.show is False
         assert binding.priority is True
 
+    assert bindings["h"].action == "toggle_alert_history"
+    assert bindings["h"].show is True
+
     shown = [binding.key for binding in main_module.DashboardApp.BINDINGS if binding.show]
-    assert set(shown) == {"r", "c", "w", "a", "e", "/", "s", "q", "enter", "escape"}
+    assert set(shown) == {
+        "r",
+        "c",
+        "w",
+        "a",
+        "e",
+        "/",
+        "s",
+        "q",
+        "h",
+        "enter",
+        "escape",
+    }

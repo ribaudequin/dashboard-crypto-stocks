@@ -1,6 +1,7 @@
 """Main dashboard screen layout."""
 
 import asyncio
+import inspect
 import logging
 import math
 import random
@@ -14,10 +15,15 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.css.query import NoMatches
 from textual.screen import Screen
-from textual.widgets import Footer, Input, Static
+from textual.widgets import Footer, Input, Select, Static
 
 from dashboard.analysis import technical_signal
+from dashboard.alert_history import (
+    build_alert_history_lines,
+    join_alert_history_lines,
+)
 from dashboard.config import (
+    ALERT_HISTORY_LIMIT,
     DETAIL_DEFAULT_PERIOD,
     DETAIL_PERIODS,
     INITIAL_REFRESH_DELAY_MAX_SECONDS,
@@ -149,6 +155,13 @@ def _back_text() -> Text:
     return back
 
 
+def _history_back_text() -> Text:
+    back = Text()
+    back.append(t("back_bar"), style=f"bold {COLOR_ACCENT}")
+    back.append("   ·   " + t("history_hint"), style=COLOR_MUTED)
+    return back
+
+
 def _startup_refresh_delay() -> float:
     """Random 0–30 s delay before the first refresh to desynchronise instances."""
     return random.uniform(0.0, INITIAL_REFRESH_DELAY_MAX_SECONDS)
@@ -198,6 +211,12 @@ class DashboardScreen(Screen):
         self._detail_body: Optional[Static] = None
         self._detail_open = False
         self._detail_period = DETAIL_DEFAULT_PERIOD
+        self._history_body: Optional[Static] = None
+        self._history_open = False
+        self._history_scroll = 0
+        self._history_alerts: list = []
+        self._history_available = True
+        self._history_lines: list[Text] = []
         self._last_market_sig: Optional[tuple] = None
         self._filter = ""
         self._sort = SORT_WATCHLIST
@@ -261,6 +280,9 @@ class DashboardScreen(Screen):
         with Vertical(id="asset-detail"):
             yield Static(_back_text(), id="detail-back")
             yield Static(id="detail-body")
+        with Vertical(id="alert-history"):
+            yield Static(_history_back_text(), id="history-back")
+            yield Static(id="history-body")
         yield Static(id="status-bar")
         yield Footer()
 
@@ -269,12 +291,15 @@ class DashboardScreen(Screen):
         self._status = self.query_one("#status-bar", Static)
         self._summary_bar = self.query_one("#summary-bar", Static)
         self._detail_body = self.query_one("#detail-body", Static)
+        self._history_body = self.query_one("#history-body", Static)
         self._filter_input = self.query_one("#filter-input", Input)
         self._filter_input.display = False
         self._filter_input.can_focus = False
         self._filter_input.blur()
         if self._detail_open:
             self.set_class(True, "detail-open")
+        if self._history_open:
+            self.set_class(True, "history-open")
 
         self._update_mode_texts()
         await self._request_rebuild()
@@ -313,6 +338,7 @@ class DashboardScreen(Screen):
             elif self._layout == LAYOUT_COMPACT and self._columns(width) != self._cols:
                 await self._request_rebuild()
         self._update_detail_view(width)
+        self._update_history_view(width)
 
     async def _auto_refresh_loop(self) -> None:
         """Delay startup, then fetch on startup and refresh with per-cycle jitter."""
@@ -609,6 +635,94 @@ class DashboardScreen(Screen):
         body_height = max(1, int(self.size.height) - 1)
         self._detail_body.update(build_detail_screen(data, body_width, body_height))
 
+    def _history_available_now(self) -> bool:
+        """Whether the service can read stored alert history right now."""
+        value = getattr(self._service, "history_available", None)
+        if isinstance(value, bool):
+            return value
+        if callable(value):
+            try:
+                return bool(value())
+            except Exception:  # noqa: BLE001 - UI must not break
+                return False
+        return getattr(self._service, "history_store", None) is not None
+
+    async def _refresh_history(self) -> None:
+        """Read up to ALERT_HISTORY_LIMIT alerts from the service."""
+        self._history_scroll = 0
+        self._history_alerts = []
+        getter = getattr(self._service, "recent_alerts", None)
+        if not self._history_available_now() or not callable(getter):
+            self._history_available = False
+            return
+        try:
+            result = getter(limit=ALERT_HISTORY_LIMIT)
+            if inspect.isawaitable(result):
+                result = await result
+        except Exception as exc:  # noqa: BLE001 - read-only view must not break
+            logger.warning("Alert history read failed: %s", exc)
+            self._history_available = False
+            return
+        self._history_alerts = list(result or [])[:ALERT_HISTORY_LIMIT]
+        self._history_available = self._history_available_now()
+
+    def _update_history_back_text(self) -> None:
+        try:
+            back = self.query_one("#history-back", Static)
+        except NoMatches:  # unmounted lightweight tests
+            return
+        back.update(_history_back_text())
+
+    def _update_history_view(self, width: Optional[int] = None) -> None:
+        if not self._history_open or self._history_body is None:
+            return
+        view_width = width if width is not None else self.size.width
+        body_width = max(1, int(view_width) - 2)
+        body_height = max(1, int(self.size.height) - 1)
+        self._history_lines = build_alert_history_lines(
+            self._history_alerts,
+            self._watchlist(),
+            body_width,
+            available=self._history_available,
+        )
+        self._render_history()
+
+    def _render_history(self) -> None:
+        """Render the cached history lines at the current scroll offset."""
+        if self._history_body is None:
+            return
+        body_height = max(1, int(self.size.height) - 1)
+        max_scroll = max(0, len(self._history_lines) - body_height)
+        self._history_scroll = max(0, min(self._history_scroll, max_scroll))
+        self._history_body.update(
+            join_alert_history_lines(
+                self._history_lines, body_height, self._history_scroll
+            )
+        )
+
+    def _scroll_history(self, delta: int) -> None:
+        if not self._history_open:
+            return
+        body_height = max(1, int(self.size.height) - 1)
+        max_scroll = max(0, len(self._history_lines) - body_height)
+        new_scroll = max(0, min(self._history_scroll + delta, max_scroll))
+        if new_scroll != self._history_scroll:
+            self._history_scroll = new_scroll
+            self._render_history()
+
+    def _set_history_open(self, open_: bool) -> None:
+        self._history_open = open_
+        self.set_class(open_, "history-open")
+        if open_ and self._filter_input is not None:
+            self._filter_input.can_focus = False
+            self._filter_input.display = False
+            self._filter_input.blur()
+        if open_:
+            self._history_scroll = 0
+            self._update_history_view()
+        else:
+            self.call_after_refresh(self._scroll_selected_into_view)
+
     def _set_detail_open(self, open_: bool) -> None:
         self._detail_open = open_
         self.set_class(open_, "detail-open")
@@ -625,13 +739,22 @@ class DashboardScreen(Screen):
         """Open an asset on a single click; the back bar closes the detail view."""
         widget = getattr(event, "widget", None)
         while widget is not None:
+            if getattr(widget, "id", None) == "history-back":
+                if self._history_open:
+                    self._set_history_open(False)
+                event.stop()
+                return
             if getattr(widget, "id", None) == "detail-back":
                 if self._detail_open:
                     self._set_detail_open(False)
                 event.stop()
                 return
             key = getattr(widget, "key", None)
-            if not self._detail_open and key in self._cards:
+            if (
+                not self._detail_open
+                and not self._history_open
+                and key in self._cards
+            ):
                 self.selected_key = key
                 self._apply_selection(scroll=False)
                 self._set_detail_open(True)
@@ -719,6 +842,8 @@ class DashboardScreen(Screen):
             self._filter_input.placeholder = t("filter_placeholder")
         self._update_mode_texts()
         self._update_back_text()
+        self._update_history_back_text()
+        self._update_history_view()
         await self._request_rebuild()
         self._update_clock()
         self._update_status()
@@ -851,7 +976,7 @@ class DashboardScreen(Screen):
 
     async def action_open_filter(self) -> None:
         """Show and focus the filter input with '/'."""
-        if self._detail_open:
+        if self._detail_open or self._history_open:
             return
         if self._filter_input is None:
             try:
@@ -914,19 +1039,49 @@ class DashboardScreen(Screen):
         self.notify(t(LAYOUT_NOTIFICATION_KEYS[self._layout]), timeout=2)
 
     def action_select_next(self) -> None:
-        """Move selection to the next watchlist asset."""
+        """Move selection down, or scroll the open alert history."""
+        if self._history_open:
+            self._scroll_history(1)
+            return
         self._move_selection(1)
 
     def action_select_previous(self) -> None:
-        """Move selection to the previous watchlist asset."""
+        """Move selection up, or scroll the open alert history."""
+        if self._history_open:
+            self._scroll_history(-1)
+            return
         self._move_selection(-1)
 
     def action_toggle_detail(self) -> None:
         """Open or close the full-screen asset detail view."""
+        if self._history_open:
+            return
         self._set_detail_open(not self._detail_open)
 
+    async def action_toggle_alert_history(self) -> None:
+        """Open the read-only alert history, or close it when already open."""
+        if self._detail_open:
+            return
+        if self._filter_input is not None and (
+            self._filter_input.display or self._filter_input.has_focus
+        ):
+            return
+        if isinstance(self.focused, (Input, Select)):
+            return
+        app = getattr(self, "app", None)
+        if app is not None and getattr(app, "screen", None) is not self:
+            return
+        if self._history_open:
+            self._set_history_open(False)
+            return
+        await self._refresh_history()
+        self._set_history_open(True)
+
     def action_close_detail(self) -> None:
-        """Close detail if open, otherwise clear the active filter."""
+        """Close history/detail if open, otherwise clear the active filter."""
+        if self._history_open:
+            self._set_history_open(False)
+            return
         if self._detail_open:
             self._set_detail_open(False)
             return

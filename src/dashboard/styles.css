@@ -184,6 +184,46 @@ Screen.detail-open Footer {
     background: #05070d;
 }
 
+/* Full-screen read-only alert history: replaces the dashboard while open */
+#alert-history {
+    display: none;
+    height: 1fr;
+    padding: 0 1;
+    background: #05070d;
+    color: #e2e8f0;
+}
+
+Screen.history-open #alert-history {
+    display: block;
+}
+
+Screen.history-open #top-bar,
+Screen.history-open #summary-bar,
+Screen.history-open #filter-input,
+Screen.history-open #board,
+Screen.history-open #status-bar,
+Screen.history-open #asset-detail,
+Screen.history-open Footer {
+    display: none;
+}
+
+#history-back {
+    height: 1;
+    width: 1fr;
+    background: #0b1220;
+    color: #e2e8f0;
+}
+
+#history-back:hover {
+    background: #102a3a;
+}
+
+#history-body {
+    height: 1fr;
+    width: 1fr;
+    background: #05070d;
+}
+
 .card-spacer {
     width: 1fr;
     height: 1;

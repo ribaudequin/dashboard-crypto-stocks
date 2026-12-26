@@ -129,6 +129,14 @@ _CATALOG: dict[str, tuple[str, str]] = {
         "No data available for this asset.",
     ),
     "alerts_toast_title": ("{count} alerta(s)", "{count} alert(s)"),
+    "alert_history_title": ("HISTÓRICO DE ALERTAS", "ALERT HISTORY"),
+    "alert_history_empty": ("Sem alertas registados", "No alerts recorded"),
+    "alert_history_unavailable": (
+        "Histórico indisponível — persistência desativada nesta sessão.",
+        "History unavailable — persistence is disabled for this session.",
+    ),
+    "history_hint": ("h fechar · ↑↓ rolar", "h close · ↑↓ scroll"),
+    "footer_history": ("Histórico", "History"),
     "clock_syncing": ("A SINCRONIZAR", "SYNCING"),
     "clock_live": ("EM DIRETO", "LIVE"),
     "status_refreshing": (

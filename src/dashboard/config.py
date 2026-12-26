@@ -20,6 +20,7 @@ REFRESH_JITTER_SECONDS = 5.0
 # --- Alerts ---
 # A fresh alert uses the strong highlight; older cycles fade, then clear.
 ALERT_HIGHLIGHT_CYCLES = 3
+ALERT_HISTORY_LIMIT = 50
 
 # --- Detail view ---
 DETAIL_PERIODS = (60, 120, 240)
