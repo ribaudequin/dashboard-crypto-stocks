@@ -19,7 +19,7 @@ from dashboard.analysis import (
 )
 from dashboard.config import ASSET_NAMES, ASSET_TICKERS
 from dashboard.i18n import error_reason_label, signal_label, t
-from dashboard.logos import LOGO_LINES, asset_accent, logo_lines
+from dashboard.logos import LOGO_LINES, LOGO_WIDTH, asset_accent, logo_lines
 from dashboard.snapshot import (
     STATUS_CACHED,
     STATUS_LIVE,
@@ -45,6 +45,7 @@ COLOR_OFFLINE = "#ff3b5c"
 
 SPARKLINE_WIDTH = 14
 COMPACT_SPARKLINE_WIDTH = 10
+MIN_CARD_SPARKLINE_WIDTH = 6
 COMPACT_CARD_HEADER_WIDTH = 16
 COMFORTABLE_CARD_HEADER_WIDTH = 26
 
@@ -222,6 +223,13 @@ def _status_marker(quote: Optional["Quote"]) -> tuple[str, str, str]:
     return "●", COLOR_LIVE, ""
 
 
+def _card_rsi_text(history: list[float]) -> tuple[str, Optional[float]]:
+    """Return the short RSI label text and its value (None when missing)."""
+    value = rsi(history)
+    label = f"{t('header_rsi')} "
+    return label + (f"{value:.1f}" if value is not None else "—"), value
+
+
 def build_card_lines(
     key: str,
     quote,
@@ -229,6 +237,7 @@ def build_card_lines(
     *,
     compact: bool = False,
     spec: Optional[AssetSpec] = None,
+    text_width: Optional[int] = None,
 ) -> list[Text]:
     """Build the four text lines that sit beside an asset's logo."""
     normalized = key.strip().lower()
@@ -299,9 +308,46 @@ def build_card_lines(
         if quote is not None and quote.updated_at is not None:
             line3.append(" ")
             line3.append(format_time_short(quote.updated_at), style=COLOR_MUTED)
+        if text_width is not None:
+            rsi_text, rsi_value = _card_rsi_text(history)
+            if line3.cell_len + 2 + len(rsi_text) <= text_width:
+                line3.append("  ")
+                line3.append(t("header_rsi") + " ", style=COLOR_MUTED)
+                line3.append(
+                    f"{rsi_value:.1f}" if rsi_value is not None else "—",
+                    style=COLOR_TEXT if rsi_value is not None else COLOR_MUTED,
+                )
     else:
-        spark = render_sparkline(history, width=SPARKLINE_WIDTH)
+        rsi_text, rsi_value = _card_rsi_text(history)
+        gap = ema_gap_percent(history)
+        gap_label = t("header_ema")
+        gap_value = format_percent_only(gap) if gap is not None else ""
+        rsi_len = 2 + len(rsi_text)
+        gap_len = 2 + len(gap_label) + 1 + len(gap_value) if gap is not None else 0
+        spark_width = SPARKLINE_WIDTH
+        show_rsi = text_width is not None
+        show_gap = False
+        if text_width is not None:
+            if text_width >= MIN_CARD_SPARKLINE_WIDTH + rsi_len + gap_len:
+                spark_width = min(SPARKLINE_WIDTH, text_width - rsi_len - gap_len)
+                show_gap = gap is not None
+            elif text_width >= MIN_CARD_SPARKLINE_WIDTH + rsi_len:
+                spark_width = min(SPARKLINE_WIDTH, text_width - rsi_len)
+            else:
+                show_rsi = False
+        spark = render_sparkline(history, width=spark_width)
         line3 = Text(spark, style=spark_color(history))
+        if show_rsi:
+            line3.append("  ")
+            line3.append(t("header_rsi") + " ", style=COLOR_MUTED)
+            line3.append(
+                f"{rsi_value:.1f}" if rsi_value is not None else "—",
+                style=COLOR_TEXT if rsi_value is not None else COLOR_MUTED,
+            )
+        if show_gap:
+            line3.append("  ")
+            line3.append(gap_label + " ", style=COLOR_MUTED)
+            line3.append(gap_value, style=f"bold {change_color(gap)}")
 
     return [line0, line1, line2, line3]
 
@@ -313,9 +359,17 @@ def build_card_text(
     *,
     compact: bool = False,
     spec: Optional[AssetSpec] = None,
+    text_width: Optional[int] = None,
 ) -> Text:
     """Compose the full card renderable: pixel logo + text lines side by side."""
-    text_lines = build_card_lines(key, quote, history, compact=compact, spec=spec)
+    text_lines = build_card_lines(
+        key,
+        quote,
+        history,
+        compact=compact,
+        spec=spec,
+        text_width=text_width,
+    )
     logos = logo_lines(key)
     accent = asset_accent(key)
     card = Text()
@@ -833,6 +887,9 @@ class AssetCard(Static):
         self.is_crypto = is_crypto
         self.compact = compact
         self.spec = spec
+        self._quote = None
+        self._history: list[float] = []
+        self._has_quote = False
         accent = asset_accent(key)
         if compact:
             self.add_class("compact")
@@ -844,14 +901,36 @@ class AssetCard(Static):
             ticker, _ = _display_metadata(key, spec)
             self.border_title = f" {ticker} "
 
-    def update_quote(self, quote, history: list[float]) -> None:
-        """Update the card with the latest quote and price history."""
+    def _card_text_width(self) -> Optional[int]:
+        """Inner width left for text beside the logo, once laid out."""
+        if self.size.width <= 0:
+            return None
+        return max(1, self.size.width - LOGO_WIDTH - 6)
+
+    def _render_current(self) -> None:
         self.update(
             build_card_text(
-                self.key, quote, history, compact=self.compact, spec=self.spec
+                self.key,
+                self._quote,
+                self._history,
+                compact=self.compact,
+                spec=self.spec,
+                text_width=self._card_text_width(),
             )
         )
+
+    def update_quote(self, quote, history: list[float]) -> None:
+        """Update the card with the latest quote and price history."""
+        self._quote = quote
+        self._history = list(history)
+        self._has_quote = True
+        self._render_current()
         if not self.compact:
             self.border_subtitle = format_updated_at(
                 quote.updated_at if quote is not None else None
             )
+
+    def on_resize(self, event) -> None:
+        """Re-render so RSI and gap follow the new card width."""
+        if self._has_quote:
+            self._render_current()
