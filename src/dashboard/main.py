@@ -71,13 +71,23 @@ def _configure_logging() -> Optional[Path]:
     return log_path
 
 
+def _with_uppercase_letters(bindings: list[Binding]) -> list[Binding]:
+    """Add hidden uppercase aliases so letter shortcuts work with Caps Lock."""
+    expanded: list[Binding] = []
+    for binding in bindings:
+        expanded.append(binding)
+        if len(binding.key) == 1 and binding.key.isalpha():
+            expanded.append(replace(binding, key=binding.key.upper(), show=False))
+    return expanded
+
+
 class DashboardApp(App):
     """Main dashboard application."""
 
     TITLE = "Crypto & Stocks Terminal"
     SUB_TITLE = "Live market dashboard"
 
-    BINDINGS = [
+    BINDINGS = _with_uppercase_letters([
         Binding("r", "refresh", "Refresh", show=True),
         Binding("c", "toggle_layout", "Layout", show=True),
         Binding("w", "reload_watchlist", "Watchlist", show=True),
@@ -102,7 +112,7 @@ class DashboardApp(App):
             show=False,
             priority=True,
         ),
-    ]
+    ])
 
     _BINDING_LABEL_KEYS = {
         "refresh": "footer_refresh",

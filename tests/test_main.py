@@ -1,4 +1,4 @@
-"""Tests for logging configuration (rotating file, fallbacks)."""
+"""Tests for logging configuration and application shortcuts."""
 
 import logging
 from logging.handlers import RotatingFileHandler
@@ -6,6 +6,8 @@ from logging.handlers import RotatingFileHandler
 import pytest
 
 from dashboard import main as main_module
+from dashboard import screens as screens_module
+from dashboard import service as service_module
 
 
 @pytest.fixture(autouse=True)
@@ -117,3 +119,50 @@ def test_detail_and_selection_bindings():
         "enter",
         "escape",
     }
+
+
+def test_letter_shortcuts_have_hidden_uppercase_aliases():
+    bindings = main_module.DashboardApp.BINDINGS
+    by_key = {binding.key: binding for binding in bindings}
+    lowercase_letters = [
+        binding
+        for binding in bindings
+        if len(binding.key) == 1
+        and binding.key.isalpha()
+        and binding.key.islower()
+    ]
+    assert {binding.key for binding in lowercase_letters} == set("rcwahesqtjk")
+    for lower in lowercase_letters:
+        upper = by_key[lower.key.upper()]
+        assert upper.action == lower.action
+        assert upper.show is False
+        assert upper.priority == lower.priority
+
+
+@pytest.mark.asyncio
+async def test_uppercase_letter_shortcuts_drive_the_dashboard(monkeypatch):
+    async def empty_fetch(*args, **kwargs):
+        return {}, {}
+
+    monkeypatch.setattr(screens_module, "_startup_refresh_delay", lambda: 0.0)
+    monkeypatch.setattr(service_module, "open_default_store", lambda: None)
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", empty_fetch)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", empty_fetch)
+
+    app = main_module.DashboardApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        screen = app.screen
+        initial_layout = screen._layout
+        await pilot.press("C")
+        await pilot.pause()
+        assert screen._layout != initial_layout
+        await pilot.press("S")
+        await pilot.pause()
+        assert screen._sort == "percent"
+        await pilot.press("H")
+        await pilot.pause()
+        assert screen._history_open is True
+        await pilot.press("escape")
+        await pilot.pause()
+        assert screen._history_open is False

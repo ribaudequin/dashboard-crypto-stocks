@@ -80,6 +80,8 @@ python -m dashboard
 | `Ctrl+P` | Open the command palette, including the watchlist editor (add/edit/remove asset), language selector and notifications toggle |
 | `q` or `Ctrl+C` | Quit |
 
+Letter shortcuts work with either case, so Caps Lock or Shift does not disable them.
+
 The professional table and both card layouts support an in-session filter and sort without changing `watchlist.toml`. Press `/` to open the filter input and type a ticker or name (case-insensitive); matching rows update live, sections without matches are hidden, and a query with no matches shows an empty-result message. Press `Enter` to close the input and keep the filter, or `Esc` to clear it (with the detail view closed). The filter stays active across layout changes, terminal resizes and refreshes. Press `s` to cycle the sort order: watchlist order (default), 24h % change (highest first), signal score (highest first) and ticker (A–Z); assets without a quote, change or signal sort last. Sorting keeps the selection on the same asset, and the detail view follows it; navigation keys move through the visible, sorted items. When a filter or non-default sort is active the status bar shows it (`filtro: …` / `ordem: …`; English `filter: …` / `sort: …`).
 
 The market summary bar under the top bar always covers the whole watchlist, even while a filter or sort is active. It shows `▲ 3 em alta · ▼ 1 em baixa · ■ 0 estáveis · Média 24h +0.42% · Melhor NVDA +3.21% · Pior PHR -4.10%` (English: `▲ 3 up · ▼ 1 down · ■ 0 flat · 24h avg +0.42% · Best NVDA +3.21% · Worst PHR -4.10%`). Assets without a numeric 24h change are ignored; ties keep watchlist order. With one valid asset, or when every valid change is equal, the bar shows only `Melhor`/`Best` and omits the worst part.
