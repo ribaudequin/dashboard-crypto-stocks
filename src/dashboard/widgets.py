@@ -9,6 +9,8 @@ from rich.text import Text
 from textual.widgets import Static
 
 from dashboard.analysis import (
+    RSI_OVERBOUGHT,
+    RSI_OVERSOLD,
     SIGNAL_BUY,
     SIGNAL_HOLD,
     SIGNAL_SELL,
@@ -34,6 +36,7 @@ from dashboard.watchlist import AssetSpec, MAX_NAME_LENGTH, MAX_TICKER_LENGTH, c
 _SPARKLINE_CHARS = "▁▂▃▄▅▆▇█"
 
 # Palette
+COLOR_ACCENT = "#22d3ee"
 COLOR_UP = "#00ffa3"
 COLOR_DOWN = "#ff3b5c"
 COLOR_FLAT = "#ffd166"
@@ -46,6 +49,7 @@ COLOR_OFFLINE = "#ff3b5c"
 SPARKLINE_WIDTH = 14
 COMPACT_SPARKLINE_WIDTH = 10
 MIN_CARD_SPARKLINE_WIDTH = 6
+RSI_CELL_MAX_WIDTH = 5
 COMPACT_CARD_HEADER_WIDTH = 16
 COMFORTABLE_CARD_HEADER_WIDTH = 26
 
@@ -185,6 +189,32 @@ def render_sparkline(prices: list[float], width: int = 20) -> str:
         idx = max(0, min(len(_SPARKLINE_CHARS) - 1, idx))
         chars.append(_SPARKLINE_CHARS[idx])
     return "".join(chars)
+
+
+def rsi_zone(value: Optional[float]) -> Optional[str]:
+    """Classify an RSI value as overbought, oversold, neutral or None."""
+    if value is None or not math.isfinite(value):
+        return None
+    if value <= RSI_OVERSOLD:
+        return "oversold"
+    if value >= RSI_OVERBOUGHT:
+        return "overbought"
+    return "neutral"
+
+
+def format_rsi_cell(value: Optional[float]) -> tuple[str, str]:
+    """Return the table RSI cell text and style, with a `!` extreme marker."""
+    zone = rsi_zone(value)
+    if zone is None:
+        return "—", COLOR_MUTED
+    text = f"{value:.1f}"
+    if len(text) >= RSI_CELL_MAX_WIDTH:
+        text = f"{value:.0f}"
+    if zone == "overbought":
+        return "!" + text, f"bold {COLOR_FLAT}"
+    if zone == "oversold":
+        return "!" + text, f"bold {COLOR_ACCENT}"
+    return text, COLOR_TEXT
 
 
 def sparkline_style(prices: list[float]) -> str:
@@ -390,7 +420,7 @@ PRO_COLUMN_WIDTHS = {
     "price": 11,
     "percent": 7,
     "signal": 6,
-    "rsi": 5,
+    "rsi": RSI_CELL_MAX_WIDTH,
     "ema": 7,
     "macd": 8,
     "vol": 7,
@@ -794,8 +824,8 @@ def build_table_row(
                     f"bold {SIGNAL_COLORS[signal.label]}",
                 )
         elif column == "rsi":
-            text = f"{rsi_value:.1f}" if rsi_value is not None else "—"
-            _append_cell(row, text, width, "right", COLOR_TEXT)
+            text, style = format_rsi_cell(rsi_value)
+            _append_cell(row, text, width, "right", style)
         elif column == "ema":
             _append_cell(
                 row,

@@ -174,7 +174,7 @@ def test_pro_row_shows_all_fields_without_icons_or_logos():
     assert "14:32:05" in plain
     assert "direto" in plain
     assert "▲" not in plain and "▼" not in plain and "■" not in plain
-    assert "100.0" in plain
+    assert "!100" in plain
     gap = ema_gap_percent(history)
     assert gap is not None and gap > 0
     assert f"+{gap:.2f}%" in plain

@@ -11,8 +11,6 @@ from dashboard.analysis import (
     EMA_FAST,
     EMA_SLOW,
     MIN_HISTORY,
-    RSI_OVERBOUGHT,
-    RSI_OVERSOLD,
     ema,
 )
 from dashboard.config import DETAIL_DEFAULT_PERIOD, DETAIL_MAX_BARS
@@ -20,6 +18,7 @@ from dashboard.i18n import signal_label, t
 from dashboard.logos import LOGO_LINES, LOGO_WIDTH, asset_accent, logo_lines
 from dashboard.watchlist import currency_symbol
 from dashboard.widgets import (
+    COLOR_ACCENT,
     COLOR_DOWN,
     COLOR_FLAT,
     COLOR_MUTED,
@@ -35,6 +34,7 @@ from dashboard.widgets import (
     format_price,
     format_updated_at,
     format_volume,
+    rsi_zone,
 )
 
 DETAIL_WIDE_MIN_WIDTH = 100
@@ -467,13 +467,17 @@ def _build_detail_chart(ctx: _DetailContext, width: int, height: int) -> list[Te
 
 
 def _rsi_zone(value: Optional[float]) -> Optional[str]:
-    if value is None or not math.isfinite(value):
-        return None
-    if value <= RSI_OVERSOLD:
-        return t("zone_oversold")
-    if value >= RSI_OVERBOUGHT:
-        return t("zone_overbought")
-    return t("zone_neutral")
+    zone = rsi_zone(value)
+    return t(f"zone_{zone}") if zone else None
+
+
+def _rsi_style(value: Optional[float]) -> str:
+    zone = rsi_zone(value)
+    if zone == "overbought":
+        return f"bold {COLOR_FLAT}"
+    if zone == "oversold":
+        return f"bold {COLOR_ACCENT}"
+    return COLOR_TEXT
 
 
 def _build_detail_report(
@@ -661,7 +665,11 @@ def _build_detail_report(
         lines.append(Text(t("indicators"), style=f"bold {COLOR_MUTED}"))
         zone = _rsi_zone(rsi_value)
         rsi_value_text = f"{rsi_text} ({zone})" if zone else rsi_text
-        lines.append(_field_line("RSI(14)", rsi_value_text))
+        lines.append(
+            _field_line(
+                "RSI(14)", rsi_value_text, value_style=_rsi_style(rsi_value)
+            )
+        )
         lines.append(_field_line("EMA(9)", ema_fast_text))
         lines.append(_field_line("EMA(21)", ema_slow_text))
         lines.append(
