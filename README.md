@@ -228,6 +228,7 @@ dashboard-crypto-stocks/
 ├── pyproject.toml      # Project config, dependencies, entry point
 ├── requirements.txt    # Pinned dependencies
 ├── README.md           # This file
+├── DESIGN.md           # Visual system: palette, layout anatomy, spacing rules
 ├── src/
 │   └── dashboard/
 │       ├── __main__.py     # Entry point
@@ -282,7 +283,7 @@ source .venv/bin/activate
 pytest
 ```
 
-CI (`.github/workflows/ci.yml`) runs `python -m compileall -q src` and the full test suite on Python 3.10 and 3.12 for every push and pull request. A permanent test (`tests/test_python310_compat.py`) parses the sources with `ast` and fails on 3.11+/3.12+ APIs (`datetime.UTC`, `asyncio.timeout`, `TaskGroup`, `StrEnum`, `typing.Self`, `ExceptionGroup`, `itertools.batched`, `sqlite3.Connection.autocommit`), and exercises the conditional `tomli` fallback, so 3.10 parity is also checked locally.
+CI (`.github/workflows/ci.yml`) runs `python -m compileall -q src` and the full test suite on Python 3.10 and 3.12 for every push and pull request. `tests/test_design.py` keeps `DESIGN.md` in sync with the colour constants, `styles.css` and the table width thresholds. A permanent test (`tests/test_python310_compat.py`) parses the sources with `ast` and fails on 3.11+/3.12+ APIs (`datetime.UTC`, `asyncio.timeout`, `TaskGroup`, `StrEnum`, `typing.Self`, `ExceptionGroup`, `itertools.batched`, `sqlite3.Connection.autocommit`), and exercises the conditional `tomli` fallback, so 3.10 parity is also checked locally.
 
 ## License
 
