@@ -1,8 +1,9 @@
 """Reusable widgets and formatting helpers for the dashboard UI."""
 
 import math
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Optional, Sequence
 
 from rich.text import Text
 from textual.widgets import Static
@@ -523,6 +524,139 @@ def _quote_status(
     if status == STATUS_LIVE:
         return t("status_live"), COLOR_LIVE
     return "—", COLOR_MUTED
+
+
+@dataclass(frozen=True)
+class MarketSummary:
+    """Whole-watchlist 24h change summary for the top summary bar."""
+
+    counted: int
+    up: int
+    down: int
+    flat: int
+    average_percent: Optional[float]
+    best: Optional[tuple[str, float]]
+    worst: Optional[tuple[str, float]]
+
+
+def summarize_market(
+    specs: Sequence[AssetSpec], quotes: dict
+) -> MarketSummary:
+    """Count up/down/flat and best/worst 24h change in watchlist order."""
+    up = down = flat = counted = 0
+    total = 0.0
+    best: Optional[tuple[str, float]] = None
+    worst: Optional[tuple[str, float]] = None
+    for spec in specs:
+        quote = quotes.get(spec.key) if quotes else None
+        percent = (
+            getattr(quote, "change_percent_24h", None)
+            if quote is not None
+            else None
+        )
+        if (
+            percent is None
+            or isinstance(percent, bool)
+            or not isinstance(percent, (int, float))
+            or not math.isfinite(float(percent))
+        ):
+            continue
+        value = float(percent)
+        counted += 1
+        total += value
+        if value > 0:
+            up += 1
+        elif value < 0:
+            down += 1
+        else:
+            flat += 1
+        ticker = (spec.ticker or "").strip() or spec.key.upper()
+        if best is None or value > best[1]:
+            best = (ticker, value)
+        if worst is None or value < worst[1]:
+            worst = (ticker, value)
+    average = total / counted if counted else None
+    return MarketSummary(
+        counted=counted,
+        up=up,
+        down=down,
+        flat=flat,
+        average_percent=average,
+        best=best,
+        worst=worst,
+    )
+
+
+def _summary_value_segment(
+    label: str, ticker: str, percent: float
+) -> list[Text]:
+    return [
+        Text(label + " ", style=COLOR_MUTED),
+        Text(ticker + " ", style=f"bold {COLOR_TEXT}"),
+        Text(
+            format_percent_only(percent),
+            style=f"bold {change_color(percent)}",
+        ),
+    ]
+
+
+def build_summary_bar(summary: MarketSummary, width: int) -> Text:
+    """Build the one-line market summary, dropping detail that does not fit."""
+    width = max(1, int(width))
+    if summary.counted == 0:
+        line = Text(t("summary_empty"), style=COLOR_MUTED)
+        line.truncate(width, overflow="ellipsis")
+        return line
+
+    counts = Text()
+    counts.append("▲ ", style=f"bold {COLOR_UP}")
+    counts.append(f"{summary.up} {t('summary_up')}", style=COLOR_UP)
+    counts.append(" · ", style=COLOR_MUTED)
+    counts.append("▼ ", style=f"bold {COLOR_DOWN}")
+    counts.append(f"{summary.down} {t('summary_down')}", style=COLOR_DOWN)
+    counts.append(" · ", style=COLOR_MUTED)
+    counts.append("■ ", style=f"bold {COLOR_FLAT}")
+    flat_key = "summary_flat_one" if summary.flat == 1 else "summary_flat"
+    counts.append(f"{summary.flat} {t(flat_key)}", style=COLOR_FLAT)
+    segments: list[list[Text]] = [[counts]]
+    if summary.average_percent is not None:
+        segments.append(
+            [
+                Text(t("summary_average") + " ", style=COLOR_MUTED),
+                Text(
+                    format_percent_only(summary.average_percent),
+                    style=f"bold {change_color(summary.average_percent)}",
+                ),
+            ]
+        )
+    extras: list[list[Text]] = []
+    if summary.best is not None:
+        extras.append(
+            _summary_value_segment(t("summary_best"), *summary.best)
+        )
+    if summary.worst is not None and summary.worst != summary.best:
+        extras.append(
+            _summary_value_segment(t("summary_worst"), *summary.worst)
+        )
+
+    def render(parts: list[list[Text]]) -> Text:
+        line = Text()
+        for index, segment in enumerate(parts):
+            if index:
+                line.append(" · ", style=COLOR_MUTED)
+            for piece in segment:
+                line.append_text(piece)
+        return line
+
+    for extra in extras:
+        if render(segments + [extra]).cell_len <= width:
+            segments.append(extra)
+        else:
+            break
+    line = render(segments)
+    if line.cell_len > width:
+        line.truncate(width, overflow="ellipsis")
+    return line
 
 
 def build_table_header(columns: tuple[str, ...], widths: tuple[int, ...]) -> Text:

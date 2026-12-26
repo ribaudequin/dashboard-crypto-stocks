@@ -163,6 +163,18 @@ _CATALOG: dict[str, tuple[str, str]] = {
         "No results for “{query}”",
     ),
     "empty_watchlist": ("Sem ativos para mostrar", "No assets to show"),
+    # Market summary bar
+    "summary_up": ("em alta", "up"),
+    "summary_down": ("em baixa", "down"),
+    "summary_flat_one": ("estável", "flat"),
+    "summary_flat": ("estáveis", "flat"),
+    "summary_average": ("Média 24h", "24h avg"),
+    "summary_best": ("Melhor", "Best"),
+    "summary_worst": ("Pior", "Worst"),
+    "summary_empty": (
+        "Resumo de mercado: à espera de dados",
+        "Market summary: waiting for data",
+    ),
     # Table, cards and quote status
     "not_available": ("N/D", "N/A"),
     "status_offline": ("offline", "offline"),

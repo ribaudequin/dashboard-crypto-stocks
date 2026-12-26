@@ -42,10 +42,12 @@ from dashboard.watchlist_editor import WatchlistEditorScreen
 from dashboard.widgets import (
     AssetCard,
     AssetRow,
+    build_summary_bar,
     build_table_header,
     countdown_seconds,
     pro_column_widths,
     pro_columns_for_width,
+    summarize_market,
 )
 
 
@@ -182,6 +184,7 @@ class DashboardScreen(Screen):
         self._cards: dict[str, object] = {}
         self._clock: Optional[Static] = None
         self._status: Optional[Static] = None
+        self._summary_bar: Optional[Static] = None
         self._refresh_task: Optional[asyncio.Task] = None
         self._next_refresh_delay = float(REFRESH_INTERVAL_SECONDS)
         self._layout = LAYOUT_PROFESSIONAL
@@ -214,6 +217,7 @@ class DashboardScreen(Screen):
             Static(id="clock"),
             id="top-bar",
         )
+        yield Static(id="summary-bar")
         yield Input(
             id="filter-input",
             placeholder=t("filter_placeholder"),
@@ -261,6 +265,7 @@ class DashboardScreen(Screen):
     async def on_mount(self) -> None:
         self._clock = self.query_one("#clock", Static)
         self._status = self.query_one("#status-bar", Static)
+        self._summary_bar = self.query_one("#summary-bar", Static)
         self._detail_body = self.query_one("#detail-body", Static)
         self._filter_input = self.query_one("#filter-input", Input)
         self._filter_input.display = False
@@ -296,6 +301,7 @@ class DashboardScreen(Screen):
     async def on_resize(self, event) -> None:
         """Rebuild rows when the active layout's column set changes."""
         width = getattr(event, "size", self.size).width
+        self._update_summary(width)
         if self._cards:
             if self._layout == LAYOUT_PROFESSIONAL:
                 columns = pro_columns_for_width(width)
@@ -459,7 +465,21 @@ class DashboardScreen(Screen):
                 card.set_class(key in alerted, "alert")
         self._apply_selection()
         self._maybe_show_alert_toast()
+        self._update_summary()
         self._update_detail_view()
+
+    def _update_summary(self, width: Optional[int] = None) -> None:
+        """Refresh the whole-watchlist 24h summary bar for the given width."""
+        if self._summary_bar is None:
+            return
+        watchlist = self._watchlist()
+        getter = getattr(self._service, "all_quotes", None)
+        quotes = (getter() or {}) if callable(getter) else {}
+        summary = summarize_market(watchlist.all_specs(), quotes)
+        available = width if width is not None else self.size.width
+        self._summary_bar.update(
+            build_summary_bar(summary, max(1, int(available or 80) - 2))
+        )
 
     def export_snapshot(self) -> bool:
         """Export the current snapshot to CSV and JSON under the state dir."""
