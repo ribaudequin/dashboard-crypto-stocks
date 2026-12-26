@@ -8,6 +8,7 @@ import pytest
 from textual.app import App
 from textual.containers import Vertical
 from textual.widgets import Footer, Static
+from textual.widgets._footer import FooterKey
 
 from dashboard import i18n as i18n_module
 from dashboard import main as main_module
@@ -1138,6 +1139,13 @@ async def test_dashboard_app_keys_move_selection_and_toggle_detail(monkeypatch):
         footer = screen.query_one(Footer)
         assert footer.size.height == 1
         assert footer.size.width <= 80
+        footer_keys = list(footer.query(FooterKey))
+        history_key = next(key for key in footer_keys if key.key == "h")
+        palette_key = next(
+            key for key in footer_keys if "-command-palette" in key.classes
+        )
+        assert history_key.region.right <= palette_key.region.x
+        assert "Histórico" in history_key.render().plain
         detail = screen.query_one("#asset-detail", Vertical)
         body = screen.query_one("#detail-body", Static)
         assert not screen.has_class("detail-open")
