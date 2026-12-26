@@ -17,6 +17,10 @@ REFRESH_INTERVAL_SECONDS = 60
 INITIAL_REFRESH_DELAY_MAX_SECONDS = 30.0
 REFRESH_JITTER_SECONDS = 5.0
 
+# --- Alerts ---
+# A fresh alert uses the strong highlight; older cycles fade, then clear.
+ALERT_HIGHLIGHT_CYCLES = 3
+
 # --- Detail view ---
 DETAIL_PERIODS = (60, 120, 240)
 DETAIL_DEFAULT_PERIOD = 60

@@ -107,6 +107,15 @@ AssetCard.alert {
     background: #2f1d10;
 }
 
+/* Recent alert fade: softer tint while inside the highlight window */
+.pro-row.alert-recent {
+    background: #241a12;
+}
+
+AssetCard.alert-recent {
+    background: #241a12;
+}
+
 /* Selection: cyan accent/tint; both alert + selected keeps both visuals */
 .pro-row.selected {
     background: #102a3a;
@@ -124,6 +133,15 @@ AssetCard.selected {
 
 AssetCard.alert.selected {
     background: #33291a;
+    border: round #22d3ee;
+}
+
+.pro-row.alert-recent.selected {
+    background: #1a2226;
+}
+
+AssetCard.alert-recent.selected {
+    background: #1a2226;
     border: round #22d3ee;
 }
 

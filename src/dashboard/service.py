@@ -16,6 +16,7 @@ from dashboard.api.coingecko import fetch_crypto_quotes
 from dashboard.api.yfinance import fetch_stock_quotes
 from dashboard.i18n import error_reason_key, t
 from dashboard.config import (
+    ALERT_HIGHLIGHT_CYCLES,
     BACKOFF_BASE_SECONDS,
     CIRCUIT_BREAKER_RESET_SECONDS,
     CIRCUIT_BREAKER_THRESHOLD,
@@ -274,6 +275,7 @@ class DashboardService:
         self._previous_snapshots: dict[str, SnapshotRecord] = {}
         self._last_cycle_alerts: list[Alert] = []
         self._alerted_assets: frozenset[str] = frozenset()
+        self._alert_last_cycle: dict[str, int] = {}
         self._last_alert_cycle_id = 0
         self._market_alert_states: dict[str, dict[str, Any]] = {}
         self._last_market_alerts: list[MarketAlert] = []
@@ -302,6 +304,29 @@ class DashboardService:
     def last_alert_cycle_id(self) -> int:
         """Monotonic id of the most recent evaluated cycle (for toast dedupe)."""
         return self._last_alert_cycle_id
+
+    @property
+    def recent_alert_assets(self) -> frozenset[str]:
+        """Assets alerted in an older cycle still inside the fade window."""
+        now = self._last_alert_cycle_id
+        return frozenset(
+            key
+            for key, cycle in self._alert_last_cycle.items()
+            if key not in self._alerted_assets
+            and 0 < now - cycle < ALERT_HIGHLIGHT_CYCLES
+        )
+
+    def _record_alert_highlight(self, alerts: Sequence[Alert]) -> None:
+        """Track which cycle last alerted each asset (in-memory only)."""
+        now = self._last_alert_cycle_id
+        self._alert_last_cycle = {
+            key: cycle
+            for key, cycle in self._alert_last_cycle.items()
+            if now - cycle < ALERT_HIGHLIGHT_CYCLES
+        }
+        self._alerted_assets = frozenset(alert.asset for alert in alerts)
+        for alert in alerts:
+            self._alert_last_cycle[alert.asset] = now
 
     @property
     def last_market_alerts(self) -> list[MarketAlert]:
@@ -660,8 +685,8 @@ class DashboardService:
             )
 
         self._last_cycle_alerts = alerts
-        self._alerted_assets = frozenset(alert.asset for alert in alerts)
         self._last_alert_cycle_id += 1
+        self._record_alert_highlight(alerts)
         if alerts:
             await self._notify_alerts(alerts)
         await self._process_market_alerts(cycle_now, cycle_ts, watchlist)
@@ -878,6 +903,11 @@ class DashboardService:
                         for key in self._alerted_assets
                         if key in active_keys
                     )
+                    self._alert_last_cycle = {
+                        key: cycle
+                        for key, cycle in self._alert_last_cycle.items()
+                        if key in active_keys
+                    }
                     self._last_market_alerts = []
                     for key, state in self._state.assets.items():
                         if state.quote is not None:

@@ -446,6 +446,7 @@ class DashboardScreen(Screen):
     def _populate_assets(self) -> None:
         quotes = self._service.all_quotes()
         alerted = set(getattr(self._service, "alerted_assets", None) or ())
+        recent = set(getattr(self._service, "recent_alert_assets", None) or ())
         history_getter = getattr(self._service, "get_price_history", None)
 
         def history_for(key: str) -> Sequence[float]:
@@ -463,6 +464,9 @@ class DashboardScreen(Screen):
                 card.update_quote(row.quote, list(row.history))
             if hasattr(card, "set_class"):
                 card.set_class(key in alerted, "alert")
+                card.set_class(
+                    key not in alerted and key in recent, "alert-recent"
+                )
         self._apply_selection()
         self._maybe_show_alert_toast()
         self._update_summary()

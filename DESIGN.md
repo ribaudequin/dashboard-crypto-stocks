@@ -18,6 +18,8 @@ the code constants and `src/dashboard/styles.css`.
 | Alert tint (row) | `#3a2410` | Table row with active alert |
 | Alert tint (card) | `#2f1d10` | Card with active alert |
 | Alert + selected tint | `#33291a` | Row/card that is both alerted and selected |
+| Recent alert tint | `#241a12` | Row/card alerted in an older cycle inside the fade window |
+| Recent alert + selected tint | `#1a2226` | Row/card that is both recent-alerted and selected |
 
 ### Text and semantics
 
@@ -103,6 +105,9 @@ decimal: neutral plain text, overbought `!72.4` (bold amber, `>= 70`),
 oversold `!28.1` (bold cyan, `<= 30`); `100.0` is shown as `!100` to keep the
 5-character column. Missing RSI is a muted `—`. Alert rows use the alert
 tint; selected rows use the selection tint with bold text; both tints combine.
+A fresh alert (current cycle) uses `.alert`; assets alerted in the previous
+`ALERT_HIGHLIGHT_CYCLES - 1` cycles (constant `3`, about 3 minutes) use the
+softer `.alert-recent` tint, then clear. The fade state is in memory only.
 
 ### Cards (`AssetCard`, `widgets.build_card_text`)
 
