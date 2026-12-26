@@ -78,12 +78,12 @@ class AssetAlertRule:
 class AlertRules:
     """Parsed [alerts] configuration; consumed by the Phase 5 alert engine."""
 
-    cooldown_minutes: int = 15
-    percent_change_abs: float = 5.0
-    rsi_high: float = 70.0
-    rsi_low: float = 30.0
-    signal_change: bool = True
-    ema_cross: bool = True
+    cooldown_minutes: int = 60
+    percent_change_abs: float = 8.0
+    rsi_high: float = 75.0
+    rsi_low: float = 25.0
+    signal_change: bool = False
+    ema_cross: bool = False
     first_cycle_baseline: bool = True
     baseline_max_age_hours: float = 24.0
     asset_rules: tuple[AssetAlertRule, ...] = ()
@@ -288,24 +288,33 @@ def _parse_alerts(data: dict, all_specs: tuple[AssetSpec, ...]) -> AlertRules:
     if not isinstance(raw, dict):
         raise WatchlistError(t("wl_alerts_table"))
     _check_fields(raw, _ALERT_FIELDS, "alerts")
+    defaults = AlertRules()
 
-    cooldown_raw = raw.get("cooldown_minutes", 15)
+    cooldown_raw = raw.get("cooldown_minutes", defaults.cooldown_minutes)
     cooldown = _validate_number(cooldown_raw, "alerts.cooldown_minutes", positive=True)
     if not cooldown.is_integer():
         raise WatchlistError(t("wl_cooldown_integer"))
     percent_change_abs = _validate_number(
-        raw.get("percent_change_abs", 5.0), "alerts.percent_change_abs", minimum=0.0
+        raw.get("percent_change_abs", defaults.percent_change_abs),
+        "alerts.percent_change_abs",
+        minimum=0.0,
     )
     rsi_high = _validate_number(
-        raw.get("rsi_high", 70), "alerts.rsi_high", minimum=0.0, maximum=100.0
+        raw.get("rsi_high", defaults.rsi_high),
+        "alerts.rsi_high",
+        minimum=0.0,
+        maximum=100.0,
     )
     rsi_low = _validate_number(
-        raw.get("rsi_low", 30), "alerts.rsi_low", minimum=0.0, maximum=100.0
+        raw.get("rsi_low", defaults.rsi_low),
+        "alerts.rsi_low",
+        minimum=0.0,
+        maximum=100.0,
     )
     if rsi_high <= rsi_low:
         raise WatchlistError(t("wl_rsi_order"))
     baseline_age = _validate_number(
-        raw.get("baseline_max_age_hours", 24),
+        raw.get("baseline_max_age_hours", defaults.baseline_max_age_hours),
         "alerts.baseline_max_age_hours",
         positive=True,
     )
@@ -358,10 +367,16 @@ def _parse_alerts(data: dict, all_specs: tuple[AssetSpec, ...]) -> AlertRules:
         percent_change_abs=percent_change_abs,
         rsi_high=rsi_high,
         rsi_low=rsi_low,
-        signal_change=_validate_bool(raw.get("signal_change", True), "alerts.signal_change"),
-        ema_cross=_validate_bool(raw.get("ema_cross", True), "alerts.ema_cross"),
+        signal_change=_validate_bool(
+            raw.get("signal_change", defaults.signal_change),
+            "alerts.signal_change",
+        ),
+        ema_cross=_validate_bool(
+            raw.get("ema_cross", defaults.ema_cross), "alerts.ema_cross"
+        ),
         first_cycle_baseline=_validate_bool(
-            raw.get("first_cycle_baseline", True), "alerts.first_cycle_baseline"
+            raw.get("first_cycle_baseline", defaults.first_cycle_baseline),
+            "alerts.first_cycle_baseline",
         ),
         baseline_max_age_hours=baseline_age,
         asset_rules=tuple(rules),

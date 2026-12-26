@@ -58,6 +58,30 @@ def test_default_path_respects_xdg_config_home(monkeypatch, tmp_path):
     )
 
 
+def test_alert_defaults_are_conservative_and_shared_with_parser(tmp_path):
+    defaults = AlertRules()
+    assert defaults.cooldown_minutes == 60
+    assert defaults.percent_change_abs == 8.0
+    assert defaults.rsi_high == 75.0
+    assert defaults.rsi_low == 25.0
+    assert defaults.signal_change is False
+    assert defaults.ema_cross is False
+    assert defaults.first_cycle_baseline is True
+    assert defaults.baseline_max_age_hours == 24.0
+
+    path = _write(
+        tmp_path,
+        """
+[[crypto]]
+id = "bitcoin"
+[alerts]
+""",
+    )
+    loaded = load_watchlist(path)
+    assert loaded.error is None
+    assert loaded.alerts == defaults
+
+
 def test_valid_watchlist_custom_order_names_tickers_and_alerts(tmp_path):
     path = _write(
         tmp_path,

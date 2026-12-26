@@ -141,6 +141,7 @@ def test_serialize_quotes_strings_and_writes_numeric_and_bool_values(tmp_path):
             cooldown_minutes=7,
             percent_change_abs=2.25,
             signal_change=False,
+            ema_cross=True,
         ),
     )
     content = serialize_watchlist(watchlist)
