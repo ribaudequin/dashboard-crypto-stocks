@@ -222,7 +222,13 @@ def _build_detail_header(ctx: _DetailContext, width: int) -> list[Text]:
     line2.append(updated_text, style=COLOR_MUTED)
 
     line3 = Text()
-    line3.append(_bars_label(len(ctx.bars), ctx.period), style=COLOR_MUTED)
+    line3.append(
+        t(
+            "detail_period_label",
+            bars=_bars_label(len(ctx.bars), ctx.period),
+        ),
+        style=COLOR_MUTED,
+    )
     if ctx.bars:
         mode = t(
             "detail_mode_ohlc"

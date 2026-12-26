@@ -272,6 +272,7 @@ _CATALOG: dict[str, tuple[str, str]] = {
     "detail_signal": ("Sinal ", "Signal "),
     "detail_bars": ("{count} barras", "{count} bars"),
     "detail_bars_of": ("{count}/{period} barras", "{count}/{period} bars"),
+    "detail_period_label": ("Período {bars}", "Period {bars}"),
     "detail_mode_ohlc": ("OHLC", "OHLC"),
     "detail_mode_close_only": ("só fecho", "close-only"),
     "detail_synthetic_timestamps": ("tempos sintéticos", "synthetic timestamps"),

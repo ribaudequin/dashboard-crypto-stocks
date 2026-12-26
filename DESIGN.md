@@ -144,7 +144,10 @@ tokens).
 ### Detail view (`detail.py`)
 
 - Header: pixel logo, ticker/name/kind, price, 24h change, signal, source,
-  status, bar count and period (`Período` text comes from the bar labels).
+  status, and an explicit period line `Período 60 barras` (`Period 60 bars`;
+  `80/240 barras` when fewer bars are stored than the selected period).
+  At 80×24 the compact stacked report must keep every field visible inside 78
+  columns without ellipsis for normal price values.
 - Braille line/area chart: 2×4 dots per cell, up to `DETAIL_MAX_BARS` (240)
   closes; periods 60/120/240 cycled with `t`. Grid and price labels use the
   grid/muted tokens; chart line and area use up/down colours by direction;
