@@ -157,7 +157,7 @@ async def test_open_and_close_fire_once_per_transition(monkeypatch):
     watchlist = _stock_watchlist(
         AlertRules(market_open=True, market_close=True, early_close=True)
     )
-    svc = DashboardService(watchlist=watchlist, notifier=notifier)
+    svc = DashboardService(watchlist=watchlist, notifier=notifier, notifications_enabled=True)
 
     times = [
         datetime(2026, 12, 23, 14, 0, tzinfo=UTC),  # pre-open baseline
@@ -189,14 +189,14 @@ async def test_first_observation_never_fires_and_weekend_is_silent(monkeypatch):
 
     # Starting after the market is already open arms state without an alert.
     calls, notifier = _recorder()
-    svc = DashboardService(watchlist=_stock_watchlist(rules), notifier=notifier)
+    svc = DashboardService(watchlist=_stock_watchlist(rules), notifier=notifier, notifications_enabled=True)
     _set_clock(monkeypatch, datetime(2026, 12, 21, 15, 0, tzinfo=UTC))
     await svc.refresh_all()
     assert calls == []
 
     # Friday open -> Saturday closed (new local date) -> Monday pre-open -> open.
     calls2, notifier2 = _recorder()
-    svc2 = DashboardService(watchlist=_stock_watchlist(rules), notifier=notifier2)
+    svc2 = DashboardService(watchlist=_stock_watchlist(rules), notifier=notifier2, notifications_enabled=True)
     for instant in (
         datetime(2026, 12, 18, 15, 0, tzinfo=UTC),  # Friday open baseline
         datetime(2026, 12, 19, 15, 0, tzinfo=UTC),  # Saturday closed
@@ -213,7 +213,7 @@ async def test_early_close_fires_early_close_once_not_market_close(monkeypatch):
     _patch_fetches(monkeypatch)
     rules = AlertRules(market_open=True, market_close=True, early_close=True)
     calls, notifier = _recorder()
-    svc = DashboardService(watchlist=_stock_watchlist(rules), notifier=notifier)
+    svc = DashboardService(watchlist=_stock_watchlist(rules), notifier=notifier, notifications_enabled=True)
     for instant in (
         datetime(2026, 12, 24, 14, 0, tzinfo=UTC),  # pre-open baseline
         datetime(2026, 12, 24, 15, 0, tzinfo=UTC),  # open (10:00 EST)
@@ -243,7 +243,7 @@ async def test_psi20_watchlist_uses_lisbon_market_and_local_times(monkeypatch):
         source="file",
     )
     calls, notifier = _recorder()
-    svc = DashboardService(watchlist=watchlist, notifier=notifier)
+    svc = DashboardService(watchlist=watchlist, notifier=notifier, notifications_enabled=True)
     for instant in (
         datetime(2026, 12, 23, 7, 30, tzinfo=UTC),  # 07:30 WET pre-open
         datetime(2026, 12, 23, 8, 30, tzinfo=UTC),  # 08:30 WET open
@@ -262,7 +262,7 @@ async def test_early_close_falls_back_to_market_close_when_early_rule_off(monkey
     _patch_fetches(monkeypatch)
     rules = AlertRules(market_open=False, market_close=True, early_close=False)
     calls, notifier = _recorder()
-    svc = DashboardService(watchlist=_stock_watchlist(rules), notifier=notifier)
+    svc = DashboardService(watchlist=_stock_watchlist(rules), notifier=notifier, notifications_enabled=True)
     for instant in (
         datetime(2026, 12, 24, 14, 0, tzinfo=UTC),
         datetime(2026, 12, 24, 15, 0, tzinfo=UTC),
@@ -282,7 +282,7 @@ async def test_restart_same_date_is_idempotent_and_midnight_date_change_is_silen
     store = _stored_store(tmp_path)
 
     calls, notifier = _recorder()
-    svc = DashboardService(watchlist=_stock_watchlist(rules), notifier=notifier)
+    svc = DashboardService(watchlist=_stock_watchlist(rules), notifier=notifier, notifications_enabled=True)
     _attach_store(svc, store)
     try:
         _set_clock(monkeypatch, datetime(2026, 12, 23, 14, 0, tzinfo=UTC))
@@ -298,7 +298,7 @@ async def test_restart_same_date_is_idempotent_and_midnight_date_change_is_silen
     # New service, same database: the already-sent open does not repeat.
     store2 = _stored_store(tmp_path)
     calls2, notifier2 = _recorder()
-    svc2 = DashboardService(watchlist=_stock_watchlist(rules), notifier=notifier2)
+    svc2 = DashboardService(watchlist=_stock_watchlist(rules), notifier=notifier2, notifications_enabled=True)
     _attach_store(svc2, store2)
     try:
         _set_clock(monkeypatch, datetime(2026, 12, 23, 15, 5, tzinfo=UTC))
@@ -329,7 +329,7 @@ async def test_failed_notification_retries_once_then_marks_failed(monkeypatch):
         attempts.append((title, body))
         return results[min(len(attempts) - 1, len(results) - 1)]
 
-    svc = DashboardService(watchlist=_stock_watchlist(rules), notifier=notifier)
+    svc = DashboardService(watchlist=_stock_watchlist(rules), notifier=notifier, notifications_enabled=True)
     for instant in (
         datetime(2026, 12, 23, 14, 0, tzinfo=UTC),  # baseline pre-open
         datetime(2026, 12, 23, 15, 0, tzinfo=UTC),  # open, failure 1
@@ -357,7 +357,7 @@ async def test_failed_notification_retry_success_sends_once(monkeypatch):
         attempts.append(body)
         return results[min(len(attempts) - 1, len(results) - 1)]
 
-    svc = DashboardService(watchlist=_stock_watchlist(rules), notifier=notifier)
+    svc = DashboardService(watchlist=_stock_watchlist(rules), notifier=notifier, notifications_enabled=True)
     for instant in (
         datetime(2026, 12, 23, 14, 0, tzinfo=UTC),
         datetime(2026, 12, 23, 15, 0, tzinfo=UTC),
@@ -389,7 +389,9 @@ async def test_notifier_exception_is_retried_and_does_not_break_cycle(monkeypatc
 
     notifier = Broken()
     svc = DashboardService(
-        watchlist=_stock_watchlist(AlertRules(market_open=True)), notifier=notifier
+        watchlist=_stock_watchlist(AlertRules(market_open=True)),
+        notifier=notifier,
+        notifications_enabled=True,
     )
     for instant in (
         datetime(2026, 12, 23, 14, 0, tzinfo=UTC),
@@ -407,7 +409,7 @@ async def test_default_off_writes_no_market_state_and_sends_nothing(monkeypatch,
     _patch_fetches(monkeypatch)
     store = _stored_store(tmp_path)
     calls, notifier = _recorder()
-    svc = DashboardService(watchlist=_stock_watchlist(AlertRules()), notifier=notifier)
+    svc = DashboardService(watchlist=_stock_watchlist(AlertRules()), notifier=notifier, notifications_enabled=True)
     _attach_store(svc, store)
     try:
         for instant in (
@@ -424,6 +426,24 @@ async def test_default_off_writes_no_market_state_and_sends_nothing(monkeypatch,
 
 
 @pytest.mark.asyncio
+async def test_notifications_disabled_skips_market_alerts(monkeypatch):
+    _patch_fetches(monkeypatch)
+    calls, notifier = _recorder()
+    svc = DashboardService(
+        watchlist=_stock_watchlist(AlertRules(market_open=True)), notifier=notifier
+    )
+    assert svc.notifications_enabled is False
+    for instant in (
+        datetime(2026, 12, 23, 14, 0, tzinfo=UTC),
+        datetime(2026, 12, 23, 15, 0, tzinfo=UTC),
+    ):
+        _set_clock(monkeypatch, instant)
+        await svc.refresh_all()
+    assert calls == []
+    assert svc.last_market_alerts == []
+
+
+@pytest.mark.asyncio
 async def test_english_notification_text(monkeypatch):
     _patch_fetches(monkeypatch)
     previous = i18n.get_language()
@@ -433,6 +453,7 @@ async def test_english_notification_text(monkeypatch):
         svc = DashboardService(
             watchlist=_stock_watchlist(AlertRules(market_open=True)),
             notifier=notifier,
+            notifications_enabled=True,
         )
         for instant in (
             datetime(2026, 12, 23, 14, 0, tzinfo=UTC),

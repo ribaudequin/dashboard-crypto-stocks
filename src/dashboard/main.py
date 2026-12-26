@@ -16,7 +16,9 @@ from dashboard.i18n import (
     LANGUAGE_EN,
     LANGUAGE_PT_PT,
     configure_language,
+    load_notifications_enabled,
     save_language,
+    save_notifications_enabled,
     set_language,
     t,
 )
@@ -126,7 +128,10 @@ class DashboardApp(App):
         self.title = t("app_title")
         self.sub_title = t("app_subtitle")
         self._apply_bindings()
-        self._service = DashboardService(watchlist=load_watchlist())
+        self._service = DashboardService(
+            watchlist=load_watchlist(),
+            notifications_enabled=load_notifications_enabled(),
+        )
 
     def _apply_bindings(self) -> None:
         bindings = []
@@ -169,6 +174,21 @@ class DashboardApp(App):
             t("cmd_lang_en_title"),
             t("cmd_lang_en_help"),
             self._select_english,
+        )
+        notify_title = (
+            "cmd_notify_disable_title"
+            if self._service.notifications_enabled
+            else "cmd_notify_enable_title"
+        )
+        notify_help = (
+            "cmd_notify_disable_help"
+            if self._service.notifications_enabled
+            else "cmd_notify_enable_help"
+        )
+        yield SystemCommand(
+            t(notify_title),
+            t(notify_help),
+            self.action_toggle_notifications,
         )
         yield SystemCommand(
             t("cmd_quit_title"),
@@ -256,6 +276,20 @@ class DashboardApp(App):
         self.notify(t("language_changed"), timeout=2)
         if not saved:
             self.notify(t("language_save_failed"), severity="warning", timeout=4)
+
+    async def action_toggle_notifications(self) -> None:
+        """Toggle alerts/market notifications at runtime and save the choice."""
+        enabled = not self._service.notifications_enabled
+        self._service.set_notifications_enabled(enabled)
+        saved = save_notifications_enabled(enabled)
+        self.notify(
+            t("notifications_enabled" if enabled else "notifications_disabled"),
+            timeout=2,
+        )
+        if not saved:
+            self.notify(
+                t("notifications_save_failed"), severity="warning", timeout=4
+            )
 
     async def on_mount(self) -> None:
         await self._service.start()

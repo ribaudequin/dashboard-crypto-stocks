@@ -306,3 +306,80 @@ async def test_ctrl_p_command_palette_switches_language_and_persists(monkeypatch
         assert 'language = "pt-PT"' in settings.read_text(encoding="utf-8")
         assert "…" in screen._cards["bitcoin"].renderable.plain
         assert "N/D" not in screen._cards["bitcoin"].renderable.plain
+
+
+def test_notifications_setting_defaults_off_and_persists_with_language(tmp_path):
+    settings = tmp_path / "settings.toml"
+    assert i18n.load_notifications_enabled(settings) is False
+    assert i18n.save_notifications_enabled(True, settings) is True
+    assert i18n.load_notifications_enabled(settings) is True
+    assert i18n.save_language("en", settings) is True
+    text = settings.read_text(encoding="utf-8")
+    assert 'language = "en"' in text
+    assert "notifications_enabled = true" in text
+    assert i18n.load_saved_language(settings) == "en"
+    assert i18n.load_notifications_enabled(settings) is True
+
+    assert i18n.save_notifications_enabled(False, settings) is True
+    text = settings.read_text(encoding="utf-8")
+    assert 'language = "en"' in text
+    assert "notifications_enabled = false" in text
+    assert i18n.load_notifications_enabled(settings) is False
+    assert i18n.save_notifications_enabled("yes", settings) is False
+
+    settings.write_text("not = [valid", encoding="utf-8")
+    assert i18n.load_notifications_enabled(settings) is False
+
+
+def test_dashboard_app_loads_saved_notifications_setting():
+    settings = Path(os.environ["XDG_CONFIG_HOME"]) / "dashboard-crypto-stocks" / "settings.toml"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text("notifications_enabled = true\n", encoding="utf-8")
+    app = main_module.DashboardApp()
+    assert app._service.notifications_enabled is True
+
+
+@pytest.mark.asyncio
+async def test_palette_toggles_notifications_off_by_default_and_persists(monkeypatch):
+    app = main_module.DashboardApp()
+
+    async def noop(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(app._service, "start", noop)
+    monkeypatch.setattr(app._service, "stop", noop)
+    monkeypatch.setattr(app._service, "refresh_all", noop)
+    settings = Path(os.environ["XDG_CONFIG_HOME"]) / "dashboard-crypto-stocks" / "settings.toml"
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        screen = app.screen
+        assert app._service.notifications_enabled is False
+        commands = [cmd.title for cmd in app.get_system_commands(screen)]
+        assert "Ativar notificações" in commands
+        assert "Desativar notificações" not in commands
+
+        await app.action_toggle_notifications()
+        await pilot.pause()
+        assert app._service.notifications_enabled is True
+        assert "notifications_enabled = true" in settings.read_text(encoding="utf-8")
+        commands = [cmd.title for cmd in app.get_system_commands(screen)]
+        assert "Desativar notificações" in commands
+
+        await app.action_set_language(i18n.LANGUAGE_EN)
+        await pilot.pause()
+        text = settings.read_text(encoding="utf-8")
+        assert 'language = "en"' in text
+        assert "notifications_enabled = true" in text
+        commands = [cmd.title for cmd in app.get_system_commands(screen)]
+        assert "Disable notifications" in commands
+
+        await app.action_toggle_notifications()
+        await pilot.pause()
+        assert app._service.notifications_enabled is False
+        text = settings.read_text(encoding="utf-8")
+        assert 'language = "en"' in text
+        assert "notifications_enabled = false" in text
+        commands = [cmd.title for cmd in app.get_system_commands(screen)]
+        assert "Enable notifications" in commands
+    i18n.set_language(i18n.LANGUAGE_PT_PT)

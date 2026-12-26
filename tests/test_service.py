@@ -1206,7 +1206,9 @@ async def test_alert_cycle_baseline_fires_once_and_notifies_summary(monkeypatch)
     monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
 
     svc = DashboardService(
-        watchlist=_bitcoin_alert_watchlist(), notifier=notifier
+        watchlist=_bitcoin_alert_watchlist(),
+        notifier=notifier,
+        notifications_enabled=True,
     )
     base = int(time.time())
 
@@ -1244,7 +1246,9 @@ async def test_notifier_exception_is_ignored_and_cycle_completes(monkeypatch):
     monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
 
     svc = DashboardService(
-        watchlist=_bitcoin_alert_watchlist(), notifier=broken_notifier
+        watchlist=_bitcoin_alert_watchlist(),
+        notifier=broken_notifier,
+        notifications_enabled=True,
     )
     base = int(time.time())
     _set_service_clock(monkeypatch, base)
@@ -1277,6 +1281,7 @@ async def test_persistence_disabled_keeps_in_memory_cooldown(monkeypatch):
             AlertRules(cooldown_minutes=15, percent_change_abs=5.0)
         ),
         notifier=notifier,
+        notifications_enabled=True,
     )
     await svc.start()
     base = int(time.time())
@@ -1325,7 +1330,9 @@ async def test_restart_retains_alert_cooldown_and_active_state(monkeypatch, tmp_
     monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks1)
     alerts = AlertRules(cooldown_minutes=15, percent_change_abs=5.0)
     svc1 = DashboardService(
-        watchlist=_bitcoin_alert_watchlist(alerts), notifier=notifier1
+        watchlist=_bitcoin_alert_watchlist(alerts),
+        notifier=notifier1,
+        notifications_enabled=True,
     )
     base = int(time.time())
     await svc1.start()
@@ -1352,7 +1359,9 @@ async def test_restart_retains_alert_cooldown_and_active_state(monkeypatch, tmp_
     monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto2)
     monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks2)
     svc2 = DashboardService(
-        watchlist=_bitcoin_alert_watchlist(alerts), notifier=notifier2
+        watchlist=_bitcoin_alert_watchlist(alerts),
+        notifier=notifier2,
+        notifications_enabled=True,
     )
     await svc2.start()
     try:
@@ -1430,3 +1439,51 @@ async def test_set_watchlist_prunes_alert_state_and_ignores_removed_assets(monke
     assert "ethereum" not in svc._previous_snapshots
     assert svc.last_cycle_alerts == []
     assert svc.alerted_assets == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_notifications_disabled_by_default_and_toggle_controls_delivery(monkeypatch):
+    monkeypatch.setattr(service_module, "open_default_store", lambda: None)
+    calls = []
+
+    async def notifier(title, body):
+        calls.append((title, body))
+
+    fake_crypto, fake_stocks = _percent_sequence_fetch(
+        [1.0, 10.0, 1.0, 10.0, 1.0, 10.0]
+    )
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+
+    svc = DashboardService(
+        watchlist=_bitcoin_alert_watchlist(
+            AlertRules(cooldown_minutes=0, percent_change_abs=5.0)
+        ),
+        notifier=notifier,
+    )
+    assert svc.notifications_enabled is False
+    base = int(time.time())
+    _set_service_clock(monkeypatch, base)
+    await svc.refresh_all()  # baseline
+    _set_service_clock(monkeypatch, base + 60)
+    await svc.refresh_all()  # alert fires but notification is off
+    assert [alert.kind for alert in svc.last_cycle_alerts] == [
+        KIND_PERCENT_CHANGE
+    ]
+    assert calls == []
+
+    svc.set_notifications_enabled(True)
+    assert svc.notifications_enabled is True
+    _set_service_clock(monkeypatch, base + 120)
+    await svc.refresh_all()  # re-arm
+    _set_service_clock(monkeypatch, base + 180)
+    await svc.refresh_all()  # enabled: sends one summary
+    assert calls == [("Painel: 1 alerta(s)", "BTC: +10.00% em 24h")]
+
+    svc.set_notifications_enabled(False)
+    _set_service_clock(monkeypatch, base + 240)
+    await svc.refresh_all()  # re-arm
+    _set_service_clock(monkeypatch, base + 300)
+    await svc.refresh_all()  # disabled again: stays quiet
+    assert len(svc.last_cycle_alerts) == 1
+    assert len(calls) == 1

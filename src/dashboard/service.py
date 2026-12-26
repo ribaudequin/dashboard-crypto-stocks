@@ -264,6 +264,7 @@ class DashboardService:
         watchlist: Optional[Watchlist] = None,
         *,
         notifier: Optional[Callable[[str, str], Any]] = None,
+        notifications_enabled: bool = False,
     ) -> None:
         self._state = ServiceState()
         self._lock = asyncio.Lock()
@@ -275,6 +276,7 @@ class DashboardService:
         self._history_executor: Optional[ThreadPoolExecutor] = None
         self._persistence_error_logged = False
         self._notifier = notifier or send_desktop
+        self._notifications_enabled = bool(notifications_enabled)
         self._alert_engine = AlertEngine()
         self._detail_bars: dict[str, list[Bar]] = {}
         self._previous_snapshots: dict[str, SnapshotRecord] = {}
@@ -289,6 +291,15 @@ class DashboardService:
     def watchlist(self) -> Watchlist:
         """Return the active watchlist."""
         return self._watchlist
+
+    @property
+    def notifications_enabled(self) -> bool:
+        """Whether desktop and in-app alert notifications are enabled."""
+        return self._notifications_enabled
+
+    def set_notifications_enabled(self, enabled: bool) -> None:
+        """Enable or disable notification delivery at runtime."""
+        self._notifications_enabled = bool(enabled)
 
     @property
     def history_store(self) -> Optional[HistoryStore]:
@@ -732,6 +743,8 @@ class DashboardService:
 
     async def _send_notification(self, title: str, body: str) -> bool:
         """Send one notification; return True on success and never raise."""
+        if not self._notifications_enabled:
+            return False
         try:
             result = self._notifier(title, body)
             if inspect.isawaitable(result):
@@ -776,6 +789,9 @@ class DashboardService:
         self, now: datetime, cycle_ts: int, watchlist: Watchlist
     ) -> None:
         """Fire opt-in open/close alerts once per market transition."""
+        if not self._notifications_enabled:
+            self._last_market_alerts = []
+            return
         rules = watchlist.alerts
         if not (rules.market_open or rules.market_close or rules.early_close):
             self._last_market_alerts = []

@@ -588,6 +588,7 @@ class _AlertFakeService(_FakeService):
         self.alerted_assets = frozenset()
         self.last_cycle_alerts = []
         self.last_alert_cycle_id = 0
+        self.notifications_enabled = True
 
 
 def _alert_notices(notices):
@@ -651,6 +652,31 @@ async def test_alert_class_applied_cleared_and_toast_once_per_cycle():
         screen._populate_assets()
         assert screen._cards["bitcoin"].has_class("alert")
         assert len(_alert_notices(notices)) == 2
+
+
+@pytest.mark.asyncio
+async def test_alert_toast_suppressed_when_notifications_disabled():
+    service = _AlertFakeService()
+    service.notifications_enabled = False
+    service.alerted_assets = frozenset({"bitcoin"})
+    service.last_cycle_alerts = [
+        Alert("bitcoin", "percent_change_abs", "BTC: +10.00% em 24h", 100)
+    ]
+    service.last_alert_cycle_id = 1
+    screen = DashboardScreen(service=service)
+    notices = []
+    screen.notify = lambda message, **kwargs: notices.append((message, kwargs))
+    app = _HeadlessApp(screen)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        assert screen._cards["bitcoin"].has_class("alert")
+        assert _alert_notices(notices) == []
+
+        service.notifications_enabled = True
+        service.last_alert_cycle_id = 2
+        screen._populate_assets()
+        assert len(_alert_notices(notices)) == 1
 
 
 @pytest.mark.asyncio
@@ -723,7 +749,9 @@ async def test_service_cycle_notifies_once_and_ui_actions_do_not_reevaluate(
         alerts=AlertRules(percent_change_abs=5.0),
         source="file",
     )
-    service = DashboardService(watchlist=watchlist, notifier=notifier)
+    service = DashboardService(
+        watchlist=watchlist, notifier=notifier, notifications_enabled=True
+    )
     screen = DashboardScreen(service=service)
     screen.notify = lambda message, **kwargs: None
     app = _HeadlessApp(screen)

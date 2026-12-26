@@ -764,6 +764,8 @@ class DashboardScreen(Screen):
 
     def _maybe_show_alert_toast(self) -> None:
         """Show one toast per evaluated cycle that produced alerts (render only)."""
+        if not getattr(self._service, "notifications_enabled", True):
+            return
         alerts = list(getattr(self._service, "last_cycle_alerts", None) or ())
         if not alerts:
             return

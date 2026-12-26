@@ -1,4 +1,4 @@
-"""European Portuguese / English translations and persisted language choice."""
+"""European Portuguese / English translations and persisted user preferences."""
 
 import locale
 import logging
@@ -17,6 +17,7 @@ LANGUAGE_PT_PT = "pt-PT"
 LANGUAGE_EN = "en"
 SUPPORTED_LANGUAGES = (LANGUAGE_PT_PT, LANGUAGE_EN)
 DEFAULT_LANGUAGE = LANGUAGE_EN
+DEFAULT_NOTIFICATIONS_ENABLED = False
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,31 @@ _CATALOG: dict[str, tuple[str, str]] = {
     "language_save_failed": (
         "Não foi possível guardar a definição de idioma.",
         "Could not save the language setting.",
+    ),
+    "cmd_notify_enable_title": ("Ativar notificações", "Enable notifications"),
+    "cmd_notify_enable_help": (
+        "Ativar notificações de alertas e mercado",
+        "Enable alert and market notifications",
+    ),
+    "cmd_notify_disable_title": (
+        "Desativar notificações",
+        "Disable notifications",
+    ),
+    "cmd_notify_disable_help": (
+        "Desativar notificações de alertas e mercado",
+        "Disable alert and market notifications",
+    ),
+    "notifications_enabled": (
+        "Notificações ativadas",
+        "Notifications enabled",
+    ),
+    "notifications_disabled": (
+        "Notificações desativadas",
+        "Notifications disabled",
+    ),
+    "notifications_save_failed": (
+        "Não foi possível guardar a definição de notificações.",
+        "Could not save the notifications setting.",
     ),
     # Layouts and dashboard sections
     "layout_professional": (
@@ -823,17 +849,43 @@ def set_language(language: str) -> str:
     return _language
 
 
-def load_saved_language(path: Optional[Path] = None) -> Optional[str]:
-    """Read the manual language choice from settings.toml, ignoring bad data."""
+def _read_settings(path: Optional[Path] = None) -> dict:
+    """Read settings.toml, ignoring unreadable or invalid files."""
     settings_path = Path(path) if path is not None else default_settings_path()
     if not settings_path.exists():
-        return None
+        return {}
     try:
         data = tomllib.loads(settings_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         logger.warning("Ignoring unreadable settings %s: %s", settings_path, exc)
-        return None
-    return _normalize_language(data.get("language"))
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_settings(data: dict, path: Optional[Path] = None) -> bool:
+    """Write known settings keys, preserving the other preference."""
+    settings_path = Path(path) if path is not None else default_settings_path()
+    lines: list[str] = []
+    language = _normalize_language(data.get("language"))
+    if language is not None:
+        lines.append(f'language = "{language}"')
+    enabled = data.get("notifications_enabled")
+    if isinstance(enabled, bool):
+        lines.append(f"notifications_enabled = {str(enabled).lower()}")
+    try:
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        settings_path.write_text(
+            "\n".join(lines) + ("\n" if lines else ""), encoding="utf-8"
+        )
+    except OSError as exc:
+        logger.warning("Could not write settings %s: %s", settings_path, exc)
+        return False
+    return True
+
+
+def load_saved_language(path: Optional[Path] = None) -> Optional[str]:
+    """Read the manual language choice from settings.toml, ignoring bad data."""
+    return _normalize_language(_read_settings(path).get("language"))
 
 
 def save_language(language: str, path: Optional[Path] = None) -> bool:
@@ -841,16 +893,24 @@ def save_language(language: str, path: Optional[Path] = None) -> bool:
     normalized = _normalize_language(language)
     if normalized is None:
         return False
-    settings_path = Path(path) if path is not None else default_settings_path()
-    try:
-        settings_path.parent.mkdir(parents=True, exist_ok=True)
-        settings_path.write_text(
-            f'language = "{normalized}"\n', encoding="utf-8"
-        )
-    except OSError as exc:
-        logger.warning("Could not write settings %s: %s", settings_path, exc)
+    data = _read_settings(path)
+    data["language"] = normalized
+    return _write_settings(data, path)
+
+
+def load_notifications_enabled(path: Optional[Path] = None) -> bool:
+    """Notifications are disabled by default unless explicitly enabled."""
+    value = _read_settings(path).get("notifications_enabled")
+    return value if isinstance(value, bool) else DEFAULT_NOTIFICATIONS_ENABLED
+
+
+def save_notifications_enabled(enabled: bool, path: Optional[Path] = None) -> bool:
+    """Persist the notifications toggle, keeping the language preference."""
+    if not isinstance(enabled, bool):
         return False
-    return True
+    data = _read_settings(path)
+    data["notifications_enabled"] = enabled
+    return _write_settings(data, path)
 
 
 def configure_language(path: Optional[Path] = None) -> str:
