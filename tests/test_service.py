@@ -4,6 +4,7 @@ import asyncio
 import json
 import sqlite3
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
@@ -1177,6 +1178,10 @@ def _bitcoin_alert_watchlist(alerts=None):
     )
 
 
+def _crypto_rules(**overrides):
+    return AlertRules(crypto=replace(AlertRules().crypto, **overrides))
+
+
 def _percent_sequence_fetch(changes):
     state = {"index": 0}
 
@@ -1278,7 +1283,7 @@ async def test_persistence_disabled_keeps_in_memory_cooldown(monkeypatch):
 
     svc = DashboardService(
         watchlist=_bitcoin_alert_watchlist(
-            AlertRules(cooldown_minutes=15, percent_change_abs=5.0)
+            _crypto_rules(cooldown_minutes=15, percent_change_abs=5.0)
         ),
         notifier=notifier,
         notifications_enabled=True,
@@ -1328,7 +1333,7 @@ async def test_restart_retains_alert_cooldown_and_active_state(monkeypatch, tmp_
     fake_crypto1, fake_stocks1 = _percent_sequence_fetch([1.0, 10.0])
     monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto1)
     monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks1)
-    alerts = AlertRules(cooldown_minutes=15, percent_change_abs=5.0)
+    alerts = _crypto_rules(cooldown_minutes=15, percent_change_abs=5.0)
     svc1 = DashboardService(
         watchlist=_bitcoin_alert_watchlist(alerts),
         notifier=notifier1,
@@ -1402,7 +1407,7 @@ async def test_set_watchlist_prunes_alert_state_and_ignores_removed_assets(monke
 
     monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
     monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
-    alerts = AlertRules(percent_change_abs=5.0)
+    alerts = _crypto_rules(percent_change_abs=5.0)
     old = Watchlist(
         crypto=(
             AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),
@@ -1457,7 +1462,7 @@ async def test_notifications_disabled_by_default_and_toggle_controls_delivery(mo
 
     svc = DashboardService(
         watchlist=_bitcoin_alert_watchlist(
-            AlertRules(cooldown_minutes=0, percent_change_abs=5.0)
+            _crypto_rules(cooldown_minutes=0, percent_change_abs=5.0)
         ),
         notifier=notifier,
     )
@@ -1487,3 +1492,52 @@ async def test_notifications_disabled_by_default_and_toggle_controls_delivery(mo
     await svc.refresh_all()  # disabled again: stays quiet
     assert len(svc.last_cycle_alerts) == 1
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_alert_thresholds_apply_per_asset_kind(monkeypatch):
+    changes = [1.0, 6.0, 10.0]
+    crypto_cycle = {"index": 0}
+    stock_cycle = {"index": 0}
+
+    async def fake_crypto(_client, ids=None, *, include_history=True, now=None):
+        current = crypto_cycle["index"]
+        crypto_cycle["index"] += 1
+        return {
+            coin: _make_quote("BTC", 100.0, changes[current]) for coin in ids
+        }, {}
+
+    async def fake_stocks(symbols=None, delay_seconds=0.0, *, include_history=True):
+        current = stock_cycle["index"]
+        stock_cycle["index"] += 1
+        return {
+            symbol: _make_quote(symbol, 100.0, changes[current])
+            for symbol in symbols or []
+        }, {}
+
+    monkeypatch.setattr(service_module, "fetch_crypto_quotes", fake_crypto)
+    monkeypatch.setattr(service_module, "fetch_stock_quotes", fake_stocks)
+    watchlist = Watchlist(
+        crypto=(AssetSpec("bitcoin", "crypto", "BTC", "Bitcoin"),),
+        stocks=(AssetSpec("AMD", "stock", "AMD", "AMD"),),
+        alerts=AlertRules(),
+        source="file",
+    )
+    svc = DashboardService(watchlist=watchlist)
+    base = int(time.time())
+
+    _set_service_clock(monkeypatch, base)
+    await svc.refresh_all()  # baseline
+    assert svc.last_cycle_alerts == []
+
+    _set_service_clock(monkeypatch, base + 60)
+    await svc.refresh_all()  # both at +6%: only stock crosses its 5% threshold
+    assert [(alert.asset, alert.kind) for alert in svc.last_cycle_alerts] == [
+        ("AMD", KIND_PERCENT_CHANGE)
+    ]
+
+    _set_service_clock(monkeypatch, base + 120)
+    await svc.refresh_all()  # both at +10%: crypto crosses its 10% threshold
+    assert [(alert.asset, alert.kind) for alert in svc.last_cycle_alerts] == [
+        ("bitcoin", KIND_PERCENT_CHANGE)
+    ]

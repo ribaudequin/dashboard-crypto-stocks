@@ -58,14 +58,26 @@ def test_default_path_respects_xdg_config_home(monkeypatch, tmp_path):
     )
 
 
-def test_alert_defaults_are_conservative_and_shared_with_parser(tmp_path):
+def test_alert_defaults_are_per_kind_and_shared_with_parser(tmp_path):
     defaults = AlertRules()
-    assert defaults.cooldown_minutes == 60
-    assert defaults.percent_change_abs == 8.0
-    assert defaults.rsi_high == 75.0
-    assert defaults.rsi_low == 25.0
-    assert defaults.signal_change is False
-    assert defaults.ema_cross is False
+    crypto = defaults.for_kind("crypto")
+    assert (
+        crypto.cooldown_minutes,
+        crypto.percent_change_abs,
+        crypto.rsi_high,
+        crypto.rsi_low,
+        crypto.signal_change,
+        crypto.ema_cross,
+    ) == (120, 10.0, 80.0, 20.0, False, False)
+    stock = defaults.for_kind("stock")
+    assert (
+        stock.cooldown_minutes,
+        stock.percent_change_abs,
+        stock.rsi_high,
+        stock.rsi_low,
+        stock.signal_change,
+        stock.ema_cross,
+    ) == (30, 5.0, 70.0, 30.0, False, False)
     assert defaults.first_cycle_baseline is True
     assert defaults.baseline_max_age_hours == 24.0
 
@@ -80,6 +92,69 @@ id = "bitcoin"
     loaded = load_watchlist(path)
     assert loaded.error is None
     assert loaded.alerts == defaults
+
+
+def test_alert_kind_tables_override_shared_values(tmp_path):
+    path = _write(
+        tmp_path,
+        """
+[[crypto]]
+id = "bitcoin"
+[[stock]]
+symbol = "AMD"
+[alerts]
+cooldown_minutes = 45
+percent_change_abs = 6.0
+rsi_high = 76
+rsi_low = 24
+signal_change = true
+[alerts.crypto]
+cooldown_minutes = 180
+rsi_high = 85
+[alerts.stock]
+ema_cross = true
+""",
+    )
+    loaded = load_watchlist(path)
+    assert loaded.error is None
+    crypto = loaded.alerts.for_kind("crypto")
+    assert (
+        crypto.cooldown_minutes,
+        crypto.percent_change_abs,
+        crypto.rsi_high,
+        crypto.rsi_low,
+        crypto.signal_change,
+        crypto.ema_cross,
+    ) == (180, 6.0, 85.0, 24.0, True, False)
+    stock = loaded.alerts.for_kind("stock")
+    assert (
+        stock.cooldown_minutes,
+        stock.percent_change_abs,
+        stock.rsi_high,
+        stock.rsi_low,
+        stock.signal_change,
+        stock.ema_cross,
+    ) == (45, 6.0, 76.0, 24.0, True, True)
+
+
+def test_alert_kind_tables_keep_other_kind_defaults(tmp_path):
+    path = _write(
+        tmp_path,
+        """
+[[crypto]]
+id = "bitcoin"
+[[stock]]
+symbol = "AMD"
+[alerts.crypto]
+percent_change_abs = 12.0
+""",
+    )
+    loaded = load_watchlist(path)
+    assert loaded.error is None
+    assert loaded.alerts.for_kind("crypto").percent_change_abs == 12.0
+    assert loaded.alerts.for_kind("crypto").cooldown_minutes == 120
+    assert loaded.alerts.for_kind("stock").percent_change_abs == 5.0
+    assert loaded.alerts.for_kind("stock").rsi_high == 70.0
 
 
 def test_valid_watchlist_custom_order_names_tickers_and_alerts(tmp_path):
@@ -388,6 +463,28 @@ def test_invalid_alert_values_fail(tmp_path):
         watchlist = load_watchlist(_write(tmp_path, text))
         assert watchlist.source == "defaults", case
         assert watchlist.error
+
+
+def test_invalid_alert_kind_tables_fail(tmp_path):
+    cases = (
+        ("[alerts]\ncrypto = 1", "crypto"),
+        ("[alerts]\ncrypto = { unknown = 1 }", "unknown"),
+        ("[alerts]\nstock = 1", "stock"),
+        ("[alerts.crypto]\ncooldown_minutes = 0", "cooldown_minutes"),
+        ("[alerts.crypto]\ncooldown_minutes = 1.5", "cooldown_minutes"),
+        ("[alerts.crypto]\npercent_change_abs = -1", "percent_change_abs"),
+        ("[alerts.crypto]\nrsi_high = 20", "rsi_high"),
+        ("[alerts.crypto]\nrsi_high = 101", "rsi_high"),
+        ("[alerts.stock]\nrsi_low = 30\nrsi_high = 30", "rsi_high"),
+        ("[alerts.stock]\nsignal_change = 'yes'", "signal_change"),
+        ("[alerts.stock]\nbaseline_max_age_hours = 12", "desconhecidos"),
+        ("[alerts]\nrsi_high = 24", "rsi_high"),
+    )
+    for case, detail in cases:
+        text = f'[[crypto]]\nid = "bitcoin"\n{case}'
+        watchlist = load_watchlist(_write(tmp_path, text))
+        assert watchlist.source == "defaults", case
+        assert watchlist.error and detail in watchlist.error, case
 
 
 def test_invalid_alert_asset_thresholds_fail(tmp_path):

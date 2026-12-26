@@ -18,7 +18,7 @@ A visually striking terminal (TUI) dashboard showing live prices for a configura
 - **Technical signal:** each card shows ▲ COMPRA / ▼ VENDA / ■ MANTER from a composite score (RSI 14, EMA 9 vs 21, momentum, trend) on the price history — informational only, not financial advice
 - **Full-screen asset detail view:** select an asset with Up/Down or j/k and press Enter, or click it once with the mouse, to replace the dashboard with a full-screen view: pixel logo, header with price/24h/signal/status and an explicit period line (`Período 60 barras` / `Period 60 bars`, or `80/240 barras` when fewer bars are stored), a large Braille line/area chart from stored canonical closes (60, 120 or 240 bars, cycled with `t`) with price labels, baseline and time labels, and a full report with signal reasons, RSI (value coloured by zone plus the zone name), EMA/MACD/Bollinger/ATR, source-aware volume and range, session data, data quality and a "not financial advice" note; Esc or a click on the back bar returns to the dashboard
 - **Offline signal backtest CLI:** measures the composite signal on stored canonical bars with hit rate/Wilson 95% CI, forward returns, max adverse excursion, 70/30 threshold sweep and text/CSV/JSON output; no network by default
-- **Alerts:** evaluated once per refresh cycle (price thresholds, 24h % change, RSI high/low by default; optional signal change and EMA 9/21 cross are off by default; default cooldown 60 minutes) with edge-triggering and per-rule cooldown persisted in SQLite; alerted rows/cards are highlighted. Notifications (desktop summary via `notify-send` and the in-app alert toast) are disabled by default and can be enabled or disabled in the `Ctrl+P` command palette (`Ativar notificações` / `Desativar notificações`; English `Enable notifications` / `Disable notifications`); the choice is saved in `settings.toml`. A fresh alert uses the strong highlight for the alert cycle, then a softer highlight for the next two cycles (3 cycles in total, about 3 minutes at the 60 s cycle), then clears; this fade state is kept in memory only and resets on restart
+- **Alerts:** evaluated once per refresh cycle (price thresholds; 24h % change and RSI high/low with separate defaults for crypto — 10% and RSI 80/20 with a 120-minute cooldown — and stocks — 5% and RSI 70/30 with a 30-minute cooldown; optional signal change and EMA 9/21 cross are off by default) with edge-triggering and per-rule cooldown persisted in SQLite; alerted rows/cards are highlighted. Notifications (desktop summary via `notify-send` and the in-app alert toast) are disabled by default and can be enabled or disabled in the `Ctrl+P` command palette (`Ativar notificações` / `Desativar notificações`; English `Enable notifications` / `Disable notifications`); the choice is saved in `settings.toml`. A fresh alert uses the strong highlight for the alert cycle, then a softer highlight for the next two cycles (3 cycles in total, about 3 minutes at the 60 s cycle), then clears; this fade state is kept in memory only and resets on restart
 - **Alert history view:** press `h` to open a read-only full-screen list of the last 50 stored alerts, newest first, with local time (`HH:MM:SS`, or `DD/MM HH:MM` for older days), the watchlist ticker/name (removed assets fall back to the uppercased key) and the stored message text; messages stay in the language they were stored in. Scroll with Up/Down or j/k; `Esc`, `h` or the back bar closes it. When persistence is disabled it shows a localized unavailable note instead of crashing; the view never writes to the database or fires alerts
 - **Auto-refresh:** waits a random 0–30 s before the first fetch (avoids synchronized starts when two instances share a connection), then refreshes about every 60 s with ±5 s per-cycle jitter, respecting free API rate limits (sequential, batched calls)
 - **Cached startup quotes:** the last valid quote per asset is saved in SQLite and shown at startup marked `cache`/`cached`, then replaced by the first live fetch; cached rows older than 7 days are deleted on load, and rows for assets removed from the watchlist are deleted on reload
@@ -132,17 +132,27 @@ symbol = "EDP.LS"       # optional PSI-20 section: Yahoo .LS symbol (same rules 
 name = "EDP"            # optional display name, max 30 chars
 
 [alerts]
-cooldown_minutes = 60
-percent_change_abs = 8.0
-rsi_high = 75
-rsi_low = 25
-signal_change = false
-ema_cross = false
 first_cycle_baseline = true
 baseline_max_age_hours = 24
 market_open = false
 market_close = false
 early_close = false
+
+[alerts.crypto]
+cooldown_minutes = 120
+percent_change_abs = 10.0
+rsi_high = 80
+rsi_low = 20
+signal_change = false
+ema_cross = false
+
+[alerts.stock]
+cooldown_minutes = 30
+percent_change_abs = 5.0
+rsi_high = 70
+rsi_low = 30
+signal_change = false
+ema_cross = false
 
 [[alerts.asset]]
 asset = "bitcoin"       # must match a watchlist key (case-insensitive)
@@ -150,7 +160,7 @@ price_above = 100000
 price_below = 90000
 ```
 
-Rules: asset keys are unique case-insensitively across `crypto`, `stock` and `psi20`; one or more sections may be empty, but all empty is invalid; unknown alert asset references and invalid ticker/name/alert values invalidate the file. Omit `[alerts]` to use the defaults above. The three market flags default to `false` and are omitted when saving unless enabled.
+Rules: asset keys are unique case-insensitively across `crypto`, `stock` and `psi20`; one or more sections may be empty, but all empty is invalid; unknown alert asset references and invalid ticker/name/alert values invalidate the file. Omit `[alerts]` to use the defaults above: crypto uses 120 min cooldown, 10% change and RSI 80/20; stocks (including PSI-20) use 30 min cooldown, 5% change and RSI 70/30; signal change and EMA cross are off for both. Threshold keys written directly in `[alerts]` (`cooldown_minutes`, `percent_change_abs`, `rsi_high`, `rsi_low`, `signal_change`, `ema_cross`) are shared overrides applied to both kinds, so existing `[alerts]` files keep their meaning; `[alerts.crypto]` and `[alerts.stock]` override individual keys for that kind, and omitted keys use that kind's default. `first_cycle_baseline`, `baseline_max_age_hours` and the three market flags are global; market flags default to `false` and are omitted when saving unless enabled. Saving writes the resolved per-kind tables and keeps only non-default shared threshold overrides in `[alerts]`.
 
 ## Snapshot export
 

@@ -659,12 +659,12 @@ _CATALOG: dict[str, tuple[str, str]] = {
     ),
     "wl_alerts_table": ("alerts tem de ser uma tabela", "alerts must be a table"),
     "wl_cooldown_integer": (
-        "alerts.cooldown_minutes tem de ser um número inteiro",
-        "alerts.cooldown_minutes must be a whole number",
+        "{label}.cooldown_minutes tem de ser um número inteiro",
+        "{label}.cooldown_minutes must be a whole number",
     ),
     "wl_rsi_order": (
-        "alerts.rsi_high tem de ser maior do que alerts.rsi_low",
-        "alerts.rsi_high must be greater than alerts.rsi_low",
+        "{label}.rsi_high tem de ser maior do que {label}.rsi_low",
+        "{label}.rsi_high must be greater than {label}.rsi_low",
     ),
     "wl_alerts_asset_array": (
         "alerts.asset tem de ser uma matriz de tabelas",

@@ -674,11 +674,11 @@ class DashboardService:
         previous_snapshots = await self._load_alert_context(active_keys, cycle_ts)
         alerts: list[Alert] = []
         alert_states: list[AlertState] = []
-        rules = watchlist.alerts
         for spec in watchlist.all_specs():
             state = self._state.assets.get(spec.key)
             if state is None or state.quote is None:
                 continue
+            rules = watchlist.alerts.for_kind(spec.kind)
             evaluation = self._alert_engine.evaluate(
                 spec.key,
                 state.quote,

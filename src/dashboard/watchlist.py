@@ -34,20 +34,23 @@ _TICKER_RE = re.compile(r"^[A-Za-z0-9.^=-]{1,10}$")
 _TOP_LEVEL_FIELDS = {"crypto", "stock", "psi20", "alerts"}
 _CRYPTO_FIELDS = {"id", "symbol", "name"}
 _STOCK_FIELDS = {"symbol", "name"}
-_ALERT_GLOBAL_FIELDS = {
+_ALERT_THRESHOLD_FIELDS = (
     "cooldown_minutes",
     "percent_change_abs",
     "rsi_high",
     "rsi_low",
     "signal_change",
     "ema_cross",
+)
+_ALERT_PROFILE_FIELDS = set(_ALERT_THRESHOLD_FIELDS)
+_ALERT_GLOBAL_FIELDS = _ALERT_PROFILE_FIELDS | {
     "first_cycle_baseline",
     "baseline_max_age_hours",
     "market_open",
     "market_close",
     "early_close",
 }
-_ALERT_FIELDS = _ALERT_GLOBAL_FIELDS | {"asset"}
+_ALERT_FIELDS = _ALERT_GLOBAL_FIELDS | {"asset", "crypto", "stock"}
 _ALERT_ASSET_FIELDS = {"asset", "price_above", "price_below"}
 
 
@@ -75,8 +78,43 @@ class AssetAlertRule:
 
 
 @dataclass(frozen=True)
+class AlertProfile:
+    """Resolved threshold set used for one asset kind."""
+
+    cooldown_minutes: int
+    percent_change_abs: float
+    rsi_high: float
+    rsi_low: float
+    signal_change: bool
+    ema_cross: bool
+
+
+CRYPTO_DEFAULT_PROFILE = AlertProfile(
+    cooldown_minutes=120,
+    percent_change_abs=10.0,
+    rsi_high=80.0,
+    rsi_low=20.0,
+    signal_change=False,
+    ema_cross=False,
+)
+STOCK_DEFAULT_PROFILE = AlertProfile(
+    cooldown_minutes=30,
+    percent_change_abs=5.0,
+    rsi_high=70.0,
+    rsi_low=30.0,
+    signal_change=False,
+    ema_cross=False,
+)
+
+
+@dataclass(frozen=True)
 class AlertRules:
-    """Parsed [alerts] configuration; consumed by the Phase 5 alert engine."""
+    """Parsed [alerts] configuration; consumed by the Phase 5 alert engine.
+
+    The scalar threshold fields are the shared [alerts] values. `crypto` and
+    `stock` hold the resolved profile for each asset kind; `for_kind()` returns
+    a copy with the scalar fields replaced by that kind's profile.
+    """
 
     cooldown_minutes: int = 60
     percent_change_abs: float = 8.0
@@ -84,12 +122,26 @@ class AlertRules:
     rsi_low: float = 25.0
     signal_change: bool = False
     ema_cross: bool = False
+    crypto: AlertProfile = field(default_factory=lambda: CRYPTO_DEFAULT_PROFILE)
+    stock: AlertProfile = field(default_factory=lambda: STOCK_DEFAULT_PROFILE)
     first_cycle_baseline: bool = True
     baseline_max_age_hours: float = 24.0
     asset_rules: tuple[AssetAlertRule, ...] = ()
     market_open: bool = False
     market_close: bool = False
     early_close: bool = False
+
+    def for_kind(self, kind: str) -> "AlertRules":
+        profile = self.crypto if kind == "crypto" else self.stock
+        return replace(
+            self,
+            cooldown_minutes=profile.cooldown_minutes,
+            percent_change_abs=profile.percent_change_abs,
+            rsi_high=profile.rsi_high,
+            rsi_low=profile.rsi_low,
+            signal_change=profile.signal_change,
+            ema_cross=profile.ema_cross,
+        )
 
 
 @dataclass(frozen=True)
@@ -281,6 +333,38 @@ def _parse_asset_section(
     return tuple(specs)
 
 
+def _parse_alert_profile_overrides(raw: dict, label: str) -> dict[str, Any]:
+    values: dict[str, Any] = {}
+    if "cooldown_minutes" in raw:
+        cooldown = _validate_number(
+            raw["cooldown_minutes"], f"{label}.cooldown_minutes", positive=True
+        )
+        if not cooldown.is_integer():
+            raise WatchlistError(t("wl_cooldown_integer", label=label))
+        values["cooldown_minutes"] = int(cooldown)
+    if "percent_change_abs" in raw:
+        values["percent_change_abs"] = _validate_number(
+            raw["percent_change_abs"], f"{label}.percent_change_abs", minimum=0.0
+        )
+    if "rsi_high" in raw:
+        values["rsi_high"] = _validate_number(
+            raw["rsi_high"], f"{label}.rsi_high", minimum=0.0, maximum=100.0
+        )
+    if "rsi_low" in raw:
+        values["rsi_low"] = _validate_number(
+            raw["rsi_low"], f"{label}.rsi_low", minimum=0.0, maximum=100.0
+        )
+    if "signal_change" in raw:
+        values["signal_change"] = _validate_bool(
+            raw["signal_change"], f"{label}.signal_change"
+        )
+    if "ema_cross" in raw:
+        values["ema_cross"] = _validate_bool(
+            raw["ema_cross"], f"{label}.ema_cross"
+        )
+    return values
+
+
 def _parse_alerts(data: dict, all_specs: tuple[AssetSpec, ...]) -> AlertRules:
     if "alerts" not in data:
         return AlertRules()
@@ -289,30 +373,37 @@ def _parse_alerts(data: dict, all_specs: tuple[AssetSpec, ...]) -> AlertRules:
         raise WatchlistError(t("wl_alerts_table"))
     _check_fields(raw, _ALERT_FIELDS, "alerts")
     defaults = AlertRules()
+    shared_overrides = _parse_alert_profile_overrides(raw, "alerts")
+    shared = {
+        key: shared_overrides.get(key, getattr(defaults, key))
+        for key in _ALERT_THRESHOLD_FIELDS
+    }
+    if (
+        "rsi_high" in shared_overrides
+        and "rsi_low" in shared_overrides
+        and shared_overrides["rsi_high"] <= shared_overrides["rsi_low"]
+    ):
+        raise WatchlistError(t("wl_rsi_order", label="alerts"))
 
-    cooldown_raw = raw.get("cooldown_minutes", defaults.cooldown_minutes)
-    cooldown = _validate_number(cooldown_raw, "alerts.cooldown_minutes", positive=True)
-    if not cooldown.is_integer():
-        raise WatchlistError(t("wl_cooldown_integer"))
-    percent_change_abs = _validate_number(
-        raw.get("percent_change_abs", defaults.percent_change_abs),
-        "alerts.percent_change_abs",
-        minimum=0.0,
-    )
-    rsi_high = _validate_number(
-        raw.get("rsi_high", defaults.rsi_high),
-        "alerts.rsi_high",
-        minimum=0.0,
-        maximum=100.0,
-    )
-    rsi_low = _validate_number(
-        raw.get("rsi_low", defaults.rsi_low),
-        "alerts.rsi_low",
-        minimum=0.0,
-        maximum=100.0,
-    )
-    if rsi_high <= rsi_low:
-        raise WatchlistError(t("wl_rsi_order"))
+    profiles: dict[str, AlertProfile] = {}
+    for kind, builtin in (
+        ("crypto", CRYPTO_DEFAULT_PROFILE),
+        ("stock", STOCK_DEFAULT_PROFILE),
+    ):
+        label = f"alerts.{kind}"
+        raw_kind = raw.get(kind, {})
+        if not isinstance(raw_kind, dict):
+            raise WatchlistError(t("wl_must_be_table", label=label))
+        _check_fields(raw_kind, _ALERT_PROFILE_FIELDS, label)
+        kind_overrides = _parse_alert_profile_overrides(raw_kind, label)
+        profile = replace(
+            replace(builtin, **shared_overrides),
+            **kind_overrides,
+        )
+        if profile.rsi_high <= profile.rsi_low:
+            raise WatchlistError(t("wl_rsi_order", label=label))
+        profiles[kind] = profile
+
     baseline_age = _validate_number(
         raw.get("baseline_max_age_hours", defaults.baseline_max_age_hours),
         "alerts.baseline_max_age_hours",
@@ -363,17 +454,14 @@ def _parse_alerts(data: dict, all_specs: tuple[AssetSpec, ...]) -> AlertRules:
         rules.append(AssetAlertRule(asset=canonical, price_above=above, price_below=below))
 
     return AlertRules(
-        cooldown_minutes=int(cooldown),
-        percent_change_abs=percent_change_abs,
-        rsi_high=rsi_high,
-        rsi_low=rsi_low,
-        signal_change=_validate_bool(
-            raw.get("signal_change", defaults.signal_change),
-            "alerts.signal_change",
-        ),
-        ema_cross=_validate_bool(
-            raw.get("ema_cross", defaults.ema_cross), "alerts.ema_cross"
-        ),
+        cooldown_minutes=shared["cooldown_minutes"],
+        percent_change_abs=shared["percent_change_abs"],
+        rsi_high=shared["rsi_high"],
+        rsi_low=shared["rsi_low"],
+        signal_change=shared["signal_change"],
+        ema_cross=shared["ema_cross"],
+        crypto=profiles["crypto"],
+        stock=profiles["stock"],
         first_cycle_baseline=_validate_bool(
             raw.get("first_cycle_baseline", defaults.first_cycle_baseline),
             "alerts.first_cycle_baseline",
@@ -456,21 +544,22 @@ def serialize_watchlist(watchlist: Watchlist) -> str:
                 ]
             )
     alerts = watchlist.alerts
+    defaults = AlertRules()
     lines.append("[alerts]")
-    for key in (
-        "cooldown_minutes",
-        "percent_change_abs",
-        "rsi_high",
-        "rsi_low",
-        "signal_change",
-        "ema_cross",
-        "first_cycle_baseline",
-        "baseline_max_age_hours",
-    ):
+    for key in _ALERT_THRESHOLD_FIELDS:
+        value = getattr(alerts, key)
+        if value != getattr(defaults, key):
+            lines.append(f"{key} = {_toml_value(value)}")
+    for key in ("first_cycle_baseline", "baseline_max_age_hours"):
         lines.append(f"{key} = {_toml_value(getattr(alerts, key))}")
     for key in ("market_open", "market_close", "early_close"):
         if getattr(alerts, key):
             lines.append(f"{key} = true")
+    for section in ("crypto", "stock"):
+        lines.extend(["", f"[alerts.{section}]"])
+        profile = getattr(alerts, section)
+        for key in _ALERT_THRESHOLD_FIELDS:
+            lines.append(f"{key} = {_toml_value(getattr(profile, key))}")
     for rule in alerts.asset_rules:
         lines.extend(["", "[[alerts.asset]]", f"asset = {_toml_string(rule.asset)}"])
         if rule.price_above is not None:
