@@ -102,6 +102,9 @@ Minimum screen widths are the sum of widths plus gaps plus 4 cells of board
 and row padding: narrow 80, mid 96, full 117, extended 136.
 
 - Narrow: asset, price, percent, signal, rsi, ema, status.
+- Loading: when a quote is absent (`None`, no cache yet), the price, percent
+  and signal cells show a muted `…` (one cell, no width change). An error
+  quote keeps the normal `N/D`/`—`/offline presentation.
 - Mid (96+): adds spark.
 - Full (117+): adds source, updated.
 - Extended (136+): adds macd, vol.
@@ -139,7 +142,9 @@ gap. At 80 columns the sparkline shortens to keep RSI visible; the EMA gap
 joins from about 120 columns; at 160 everything fits with the full sparkline.
 The EMA gap label is `GAP EMA` (PT) / `EMA GAP` (EN). Missing history shows
 `RSI —` and no gap. The EMA gap value is coloured like the table (`up`/`down`
-tokens).
+tokens). While a quote is absent (`None`), lines 1 and 2 show a muted `…`
+and the rest of the card stays neutral; an error quote keeps its status tag
+and dashes.
 
 ### Detail view (`detail.py`)
 

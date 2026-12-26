@@ -97,11 +97,12 @@ def test_build_card_text_keeps_low_pharol_price_precise():
 
 
 def test_build_card_text_without_quote():
-    """Missing quote shows N/D and an em-dash instead of crashing."""
+    """Missing quote shows the loading placeholder instead of crashing."""
     lines = build_card_text("amd", None, []).plain.splitlines()
     assert len(lines) == LOGO_LINES
-    assert "N/D" in lines[1]
-    assert "—" in lines[2]
+    assert "…" in lines[1]
+    assert "…" in lines[2]
+    assert "N/D" not in "".join(lines)
 
 
 def test_build_card_text_compact_has_accent_bar_and_short_time():

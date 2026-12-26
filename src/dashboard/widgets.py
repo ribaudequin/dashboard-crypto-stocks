@@ -51,6 +51,7 @@ SPARKLINE_WIDTH = 14
 COMPACT_SPARKLINE_WIDTH = 10
 MIN_CARD_SPARKLINE_WIDTH = 6
 RSI_CELL_MAX_WIDTH = 5
+LOADING_PLACEHOLDER = "…"
 COMPACT_CARD_HEADER_WIDTH = 16
 COMFORTABLE_CARD_HEADER_WIDTH = 26
 
@@ -292,8 +293,14 @@ def build_card_lines(
     if line0_padding > 0:
         line0.append(" " * line0_padding)
 
+    loading = quote is None
     price = quote.price if quote is not None else None
-    line1 = Text(format_price(price, currency_symbol(key)), style=f"bold {COLOR_TEXT}")
+    if loading:
+        line1 = Text(LOADING_PLACEHOLDER, style=COLOR_MUTED)
+    else:
+        line1 = Text(
+            format_price(price, currency_symbol(key)), style=f"bold {COLOR_TEXT}"
+        )
 
     percent = quote.change_percent_24h if quote is not None else None
     if percent is None:
@@ -306,7 +313,9 @@ def build_card_lines(
         arrow = "■"
     signal = technical_signal(history)
     line2 = Text()
-    if compact:
+    if loading:
+        line2.append(LOADING_PLACEHOLDER, style=COLOR_MUTED)
+    elif compact:
         # Tight width: percent without its own arrow (colour and sign carry
         # direction), no text tag (the status dot already shows it), so the
         # full signal fits in 16 characters beside the logo at 104 columns.
@@ -834,6 +843,7 @@ def build_table_row(
     normalized = key.strip().lower()
     accent = asset_accent(normalized)
     ticker, name = _display_metadata(normalized, spec)
+    loading = quote is None
     price = quote.price if quote is not None else None
     percent = quote.change_percent_24h if quote is not None else None
     signal = technical_signal(history)
@@ -861,23 +871,31 @@ def build_table_row(
             else:
                 row.append(" " * max(0, width - 2 - len(shown_ticker)))
         elif column == "price":
-            _append_cell(
-                row,
-                format_price(price, currency_symbol(key)),
-                width,
-                "right",
-                f"bold {COLOR_TEXT}",
-            )
+            if loading:
+                _append_cell(row, LOADING_PLACEHOLDER, width, "right", COLOR_MUTED)
+            else:
+                _append_cell(
+                    row,
+                    format_price(price, currency_symbol(key)),
+                    width,
+                    "right",
+                    f"bold {COLOR_TEXT}",
+                )
         elif column == "percent":
-            _append_cell(
-                row,
-                format_percent_only(percent),
-                width,
-                "right",
-                f"bold {change_color(percent)}",
-            )
+            if loading:
+                _append_cell(row, LOADING_PLACEHOLDER, width, "right", COLOR_MUTED)
+            else:
+                _append_cell(
+                    row,
+                    format_percent_only(percent),
+                    width,
+                    "right",
+                    f"bold {change_color(percent)}",
+                )
         elif column == "signal":
-            if signal is None:
+            if loading:
+                _append_cell(row, LOADING_PLACEHOLDER, width, "right", COLOR_MUTED)
+            elif signal is None:
                 _append_cell(row, "—", width, "right", COLOR_MUTED)
             else:
                 _append_cell(

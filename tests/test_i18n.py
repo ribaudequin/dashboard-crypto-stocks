@@ -293,7 +293,8 @@ async def test_ctrl_p_command_palette_switches_language_and_persists(monkeypatch
         assert settings.exists()
         assert 'language = "en"' in settings.read_text(encoding="utf-8")
         assert app.title == "Crypto & Stocks Terminal"
-        assert "N/A" in screen._cards["bitcoin"].renderable.plain
+        assert "…" in screen._cards["bitcoin"].renderable.plain
+        assert "N/A" not in screen._cards["bitcoin"].renderable.plain
         assert screen.active_bindings["r"].binding.description == "Refresh"
         assert "CRYPTOCURRENCIES" in screen.query_one("#crypto-title").renderable.plain
         commands = [cmd.title for cmd in app.get_system_commands(screen)]
@@ -303,4 +304,5 @@ async def test_ctrl_p_command_palette_switches_language_and_persists(monkeypatch
         await pilot.pause()
         assert i18n.get_language() == "pt-PT"
         assert 'language = "pt-PT"' in settings.read_text(encoding="utf-8")
-        assert "N/D" in screen._cards["bitcoin"].renderable.plain
+        assert "…" in screen._cards["bitcoin"].renderable.plain
+        assert "N/D" not in screen._cards["bitcoin"].renderable.plain
