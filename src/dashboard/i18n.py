@@ -728,7 +728,7 @@ _CATALOG: dict[str, tuple[str, str]] = {
         "Remove: {group} · {ticker} · {name}",
     ),
     "wl_preview_counts": (
-        "Depois de guardar: {crypto} · {stocks} · {psi20}",
+        "Ao guardar: {crypto} · {stocks} · {psi20}",
         "After saving: {crypto} · {stocks} · {psi20}",
     ),
     "wl_preview_count_crypto": ("{count} cripto", "{count} crypto"),

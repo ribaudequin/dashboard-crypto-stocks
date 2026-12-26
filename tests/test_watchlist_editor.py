@@ -2,8 +2,10 @@
 
 import os
 from dataclasses import replace
+from io import StringIO
 
 import pytest
+from rich.console import Console
 from textual.app import App
 from textual.binding import Binding
 from textual.widgets import Button, Input, Select, Static
@@ -857,7 +859,7 @@ def test_editor_preview_uses_defaults_counts_and_alert_rules():
     fallback = build_editor_preview(watchlist, "add", "crypto", "cardano", "", "")
     assert fallback.splitlines() == [
         "Novo: CRIPTO · CARDANO · CARDANO",
-        "Depois de guardar: 3 cripto · 1 ação · 0 PSI-20",
+        "Ao guardar: 3 cripto · 1 ação · 0 PSI-20",
     ]
     explicit = build_editor_preview(
         watchlist, "add", "crypto", "cardano", "ADA", "Cardano"
@@ -875,7 +877,7 @@ def test_editor_preview_uses_defaults_counts_and_alert_rules():
     )
     assert moved.splitlines() == [
         "Editar: PSI-20 · GALP · Galp",
-        "Depois de guardar: 2 cripto · 0 ações · 1 PSI-20",
+        "Ao guardar: 2 cripto · 0 ações · 1 PSI-20",
     ]
 
     removed = build_editor_preview(
@@ -889,7 +891,7 @@ def test_editor_preview_uses_defaults_counts_and_alert_rules():
     )
     assert removed.splitlines() == [
         "Remover: CRIPTO · BTC · Bitcoin",
-        "Depois de guardar: 1 cripto · 1 ação · 0 PSI-20 · 1 regra de alerta",
+        "Ao guardar: 1 cripto · 1 ação · 0 PSI-20 · 1 regra de alerta",
     ]
     no_rules = build_editor_preview(
         watchlist,
@@ -1004,7 +1006,7 @@ async def test_headless_editor_preview_updates_hides_and_never_writes(tmp_path):
         assert preview.display is True
         assert _plain(preview) == (
             "Novo: CRIPTO · CARDANO · CARDANO\n"
-            "Depois de guardar: 3 cripto · 1 ação · 0 PSI-20"
+            "Ao guardar: 3 cripto · 1 ação · 0 PSI-20"
         )
         modal.query_one("#editor-ticker", Input).value = "ADA"
         modal.query_one("#editor-name", Input).value = "Cardano"
@@ -1046,7 +1048,7 @@ async def test_headless_editor_preview_updates_hides_and_never_writes(tmp_path):
         assert preview.display is True
         assert "Remover: CRIPTO · BTC · Bitcoin" in _plain(preview)
         assert (
-            "Depois de guardar: 1 cripto · 1 ação · 0 PSI-20 · 1 regra de alerta"
+            "Ao guardar: 1 cripto · 1 ação · 0 PSI-20 · 1 regra de alerta"
             in _plain(preview)
         )
         assert preview.size.height <= 2
@@ -1115,7 +1117,7 @@ async def test_editor_preview_fits_80_cols_with_max_length_fields(tmp_path):
     )
     assert preview_text.splitlines() == [
         "Remover: CRIPTO · ABCDEFGHIJ · Empresa Portuguesa Muito Longa",
-        "Depois de guardar: 1 cripto · 1 ação · 0 PSI-20 · 12 regras de alerta",
+        "Ao guardar: 1 cripto · 1 ação · 0 PSI-20 · 12 regras de alerta",
     ]
     assert all(len(line) <= 70 for line in preview_text.splitlines())
 
@@ -1140,6 +1142,100 @@ async def test_editor_preview_fits_80_cols_with_max_length_fields(tmp_path):
         assert "12 regras de alerta" in _plain(preview)
         assert modal.query_one("#editor-container").size.height <= 22
         assert not (tmp_path / "watchlist.toml").exists()
+
+
+@pytest.mark.asyncio
+async def test_headless_editor_preview_80x24_large_counts_not_clipped(tmp_path):
+    crypto = tuple(
+        AssetSpec(f"crypto{i}", "crypto", f"C{i}", f"Crypto {i}")
+        for i in range(120)
+    )
+    stocks = tuple(
+        AssetSpec(f"STK{i}", "stock", f"STK{i}", f"Stock {i}")
+        for i in range(80)
+    )
+    psi20 = tuple(
+        AssetSpec(f"PSI{i}.LS", "stock", f"PSI{i}", f"PSI {i}")
+        for i in range(40)
+    )
+    watchlist = Watchlist(
+        crypto=crypto,
+        stocks=stocks,
+        psi20=psi20,
+        alerts=AlertRules(
+            asset_rules=(AssetAlertRule("crypto0", price_above=100.0),)
+        ),
+        source="file",
+    )
+
+    def rendered_lines(preview: Static) -> list[str]:
+        buffer = StringIO()
+        console = Console(
+            file=buffer,
+            width=preview.size.width,
+            force_terminal=False,
+            color_system=None,
+        )
+        console.print(preview.renderable)
+        return buffer.getvalue().splitlines()
+
+    path = tmp_path / "watchlist.toml"
+    modal = WatchlistEditorScreen(
+        watchlist, lambda w, b: None, path=path, action="add"
+    )
+    app = _EditorApp(modal)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        preview = modal.query_one("#editor-preview", Static)
+        modal.query_one("#editor-key", Input).value = "newcoin"
+        await pilot.pause()
+        add_lines = _plain(preview).splitlines()
+        assert add_lines == [
+            "Novo: CRIPTO · NEWCOIN · NEWCOIN",
+            "Ao guardar: 121 cripto · 80 ações · 40 PSI-20",
+        ]
+        assert rendered_lines(preview) == add_lines
+        assert len(add_lines) <= preview.size.height <= 2
+        assert preview.size.width <= 70
+        assert all(len(line) <= preview.size.width for line in add_lines)
+        assert not path.exists()
+
+    i18n.set_language(i18n.LANGUAGE_EN)
+    try:
+        en_remove = build_editor_preview(
+            watchlist, "remove", "crypto", "crypto0", "", "", selected_key="crypto0"
+        )
+        en_lines = en_remove.splitlines()
+        assert en_lines == [
+            "Remove: CRYPTO · C0 · Crypto 0",
+            "After saving: 119 crypto · 80 stocks · 40 PSI-20 · 1 alert rule",
+        ]
+        assert all(len(line) <= 70 for line in en_lines)
+    finally:
+        i18n.set_language(i18n.LANGUAGE_PT_PT)
+
+    modal = WatchlistEditorScreen(
+        watchlist,
+        lambda w, b: None,
+        path=path,
+        action="remove",
+        selected_key="crypto0",
+    )
+    app = _EditorApp(modal)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        preview = modal.query_one("#editor-preview", Static)
+        remove_lines = _plain(preview).splitlines()
+        assert remove_lines == [
+            "Remover: CRIPTO · C0 · Crypto 0",
+            "Ao guardar: 119 cripto · 80 ações · 40 PSI-20 · 1 regra de alerta",
+        ]
+        assert rendered_lines(preview) == remove_lines
+        assert len(remove_lines) <= preview.size.height <= 2
+        assert preview.size.width <= 70
+        assert all(len(line) <= preview.size.width for line in remove_lines)
+        assert modal.query_one("#editor-container").size.height <= 22
+        assert not path.exists()
 
 
 def test_editor_shortcut_and_binding_registry():
